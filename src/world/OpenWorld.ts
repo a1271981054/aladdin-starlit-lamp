@@ -2322,6 +2322,15 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   updateUI(0);
 
   let uiRefreshAccum = 0;
+  let moveHoldTimer = 0;
+  let lastElapsed = 0;
+  (window as unknown as { __aladdinTelemetry?: () => unknown }).__aladdinTelemetry = () => ({
+    camYaw: ctx.input.yaw,
+    playerYaw: aladdin.rotation.y,
+    x: aladdin.position.x,
+    z: aladdin.position.z,
+    simTime: lastElapsed
+  });
 
   return {
     scene,
@@ -2378,6 +2387,8 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       return next;
     },
     update: (dt: number, elapsed: number) => {
+      lastElapsed = elapsed;
+      ctx.input.update(dt);
       skyAtmo.update(dt, elapsed);
 
       if (startVoiceTimer > 0) {
@@ -2450,15 +2461,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
           const move = ctx.input.getMoveVector();
           const mag = Math.hypot(move.x, move.z);
           const cruiseSpeed = ctx.input.isSprinting() ? 15.0 : 10.5;
-          if (mag > 0.02) {
-            const isBackFlight = move.z > 0.42 && Math.abs(move.x) < 0.65;
-            if (!isBackFlight) {
-              body.backwardLockActive = false;
-              body.moveRefYaw = ctx.input.yaw;
-            } else if (!body.backwardLockActive) {
-              body.moveRefYaw = ctx.input.yaw;
-              body.backwardLockActive = true;
-            }
+          if (mag > 0.05) {
+            body.backwardLockActive = false;
+            body.moveRefYaw = ctx.input.yaw;
             const sinY = Math.sin(body.moveRefYaw);
             const cosY = Math.cos(body.moveRefYaw);
             const wx = move.x * cosY + move.z * sinY;
@@ -2467,7 +2472,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
             body.vz += (wz * cruiseSpeed - body.vz) * Math.min(1, dt * 6);
             const targetRot = Math.atan2(wx, wz);
             const diff = Math.atan2(Math.sin(targetRot - aladdin.rotation.y), Math.cos(targetRot - aladdin.rotation.y));
-            aladdin.rotation.y += diff * Math.min(1, dt * 8);
+            const maxFlyTurn = 4.6 * dt;
+            aladdin.rotation.y += THREE.MathUtils.clamp(diff * Math.min(1, dt * 5.2), -maxFlyTurn, maxFlyTurn);
+            aladdin.rotation.y = Math.atan2(Math.sin(aladdin.rotation.y), Math.cos(aladdin.rotation.y));
             // Smooth camera-pitch steering climb/dive while flying forward
             if (Math.abs(ctx.input.pitch - 0.28) > 0.14) {
               carpetCruiseY -= (ctx.input.pitch - 0.28) * dt * 8.0 * mag;
@@ -2739,26 +2746,31 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
         }
       }
 
-      // Smooth Behind-the-Back Chase Camera (auto-follows player back on all 4 directions; drag to freely orbit)
+      // Calm, rate-limited behind-the-back chase camera (zero spin on lateral/back/idle joystick)
       const moveVec = ctx.input.getMoveVector();
-      const isMoving = Math.hypot(moveVec.x, moveVec.z) > 0.04;
+      const moveMag = Math.hypot(moveVec.x, moveVec.z);
+      const isMoving = moveMag > 0.05;
+      const isMovingBackward = isMoving && moveVec.z > 0.30;
       const behindYaw = Math.atan2(Math.sin(aladdin.rotation.y + Math.PI), Math.cos(aladdin.rotation.y + Math.PI));
 
-      if (!ctx.input.isCameraDragging() && !rubModeActive && !sittingOnBench) {
-        if (isMoving) {
+      if (isMoving && !isMovingBackward) {
+        moveHoldTimer += dt;
+      } else {
+        moveHoldTimer = 0;
+      }
+
+      if (!ctx.input.isCameraDragging() && ctx.input.manualOrbitCooldown <= 0 && !rubModeActive && !sittingOnBench) {
+        if (isMoving && !isMovingBackward) {
           ctx.input.manualOrbit = false;
           const yawDiff = Math.atan2(Math.sin(behindYaw - ctx.input.yaw), Math.cos(behindYaw - ctx.input.yaw));
-          const isBackInput = moveVec.z > 0.42 && Math.abs(moveVec.x) < 0.65;
-          const followSpeed = flying ? 4.8 : isBackInput ? 4.2 : 5.4;
-          ctx.input.yaw += yawDiff * Math.min(1, dt * followSpeed);
-          ctx.input.yaw = Math.atan2(Math.sin(ctx.input.yaw), Math.cos(ctx.input.yaw));
+          const forwardFactor = THREE.MathUtils.clamp((-moveVec.z + 0.35) / 1.15, 0.32, 1.0);
+          const ramp = THREE.MathUtils.clamp((moveHoldTimer - 0.18) / 0.25, 0, 1);
+          const maxAutoRate = (flying ? 1.65 : 1.05) * forwardFactor * ramp;
+          const yawStep = THREE.MathUtils.clamp(yawDiff * 1.45, -maxAutoRate, maxAutoRate) * dt;
+          ctx.input.yaw = Math.atan2(Math.sin(ctx.input.yaw + yawStep), Math.cos(ctx.input.yaw + yawStep));
           if (!flying) {
-            ctx.input.pitch += (0.26 - ctx.input.pitch) * Math.min(1, dt * 1.1);
+            ctx.input.pitch += (0.26 - ctx.input.pitch) * Math.min(1, dt * 0.9);
           }
-        } else if (!ctx.input.manualOrbit) {
-          const yawDiff = Math.atan2(Math.sin(behindYaw - ctx.input.yaw), Math.cos(behindYaw - ctx.input.yaw));
-          ctx.input.yaw += yawDiff * Math.min(1, dt * 2.5);
-          ctx.input.yaw = Math.atan2(Math.sin(ctx.input.yaw), Math.cos(ctx.input.yaw));
         }
       }
 

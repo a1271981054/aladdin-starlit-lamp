@@ -602,23 +602,35 @@ btnHome.addEventListener('click', () => {
   titleScreen.classList.remove('hidden');
 });
 
-// Multi-touch Mobile Virtual Joystick
+// Multi-touch Mobile Virtual Joystick (soft-origin + deadzone + nonlinear curve)
 let joyPointerId: number | null = null;
-const maxRadius = 44;
+let joyOriginX = 0;
+let joyOriginY = 0;
+const JOY_DEADZONE = 0.20;
 
 function updateJoystickFromPointer(clientX: number, clientY: number): void {
   const rect = touchJoystick.getBoundingClientRect();
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  let dx = clientX - cx;
-  let dy = clientY - cy;
+  const maxR = Math.max(44, rect.width * 0.42);
+  const dx = clientX - joyOriginX;
+  const dy = clientY - joyOriginY;
   const dist = Math.hypot(dx, dy);
-  if (dist > maxRadius) {
-    dx = (dx / dist) * maxRadius;
-    dy = (dy / dist) * maxRadius;
+
+  let visX = dx;
+  let visY = dy;
+  if (dist > maxR) {
+    visX = (dx / dist) * maxR;
+    visY = (dy / dist) * maxR;
   }
-  joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
-  input.setJoystickVector(dx / maxRadius, dy / maxRadius);
+  joyKnob.style.transform = `translate(${visX}px, ${visY}px)`;
+
+  const rawMag = Math.min(1, dist / maxR);
+  if (rawMag <= JOY_DEADZONE || dist < 1e-4) {
+    input.setJoystickVector(0, 0);
+    return;
+  }
+  const norm = (rawMag - JOY_DEADZONE) / (1 - JOY_DEADZONE);
+  const curved = Math.pow(norm, 1.55);
+  input.setJoystickVector((dx / dist) * curved, (dy / dist) * curved);
 }
 
 touchJoystick.addEventListener('pointerdown', (e) => {
@@ -626,7 +638,16 @@ touchJoystick.addEventListener('pointerdown', (e) => {
   e.stopPropagation();
   if (joyPointerId !== null) return;
   joyPointerId = e.pointerId;
-  touchJoystick.setPointerCapture(e.pointerId);
+  try {
+    touchJoystick.setPointerCapture(e.pointerId);
+  } catch {
+    // Ignore synthetic/non-active pointer capture failures
+  }
+  const rect = touchJoystick.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  joyOriginX = Math.max(cx - 14, Math.min(cx + 14, e.clientX));
+  joyOriginY = Math.max(cy - 14, Math.min(cy + 14, e.clientY));
   updateJoystickFromPointer(e.clientX, e.clientY);
 });
 
@@ -644,6 +665,8 @@ const resetJoy = (e: PointerEvent) => {
 };
 touchJoystick.addEventListener('pointerup', resetJoy);
 touchJoystick.addEventListener('pointercancel', resetJoy);
+window.addEventListener('pointerup', resetJoy);
+window.addEventListener('pointercancel', resetJoy);
 
 btnTouchSprint.addEventListener('pointerdown', (e) => {
   e.preventDefault();

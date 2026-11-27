@@ -255,15 +255,9 @@ export function stepCharacterPhysics(
   let targetVz = 0;
   let desiredDiff = 0;
 
-  if (mag > 0.02) {
-    const isBackInput = move.z > 0.42 && Math.abs(move.x) < 0.65;
-    if (!isBackInput) {
-      body.backwardLockActive = false;
-      body.moveRefYaw = input.yaw;
-    } else if (!body.backwardLockActive) {
-      body.moveRefYaw = input.yaw;
-      body.backwardLockActive = true;
-    }
+  if (mag > 0.05) {
+    body.backwardLockActive = false;
+    body.moveRefYaw = input.yaw;
     const sinY = Math.sin(body.moveRefYaw);
     const cosY = Math.cos(body.moveRefYaw);
     const rawWx = move.x * cosY + move.z * sinY;
@@ -285,8 +279,11 @@ export function stepCharacterPhysics(
       body.justPivoted = true;
     }
 
-    const turnGain = body.pivotTimer > 0 ? 15.0 : prevSpeed > 6.2 ? 8.2 : prevSpeed > 3.0 ? 10.2 : 13.5;
-    player.rotation.y += desiredDiff * Math.min(1, dt * turnGain);
+    const turnGain = body.pivotTimer > 0 ? 9.5 : prevSpeed > 6.2 ? 5.6 : prevSpeed > 3.0 ? 6.4 : 7.2;
+    const maxTurnStep = (body.pivotTimer > 0 ? 11.0 : 6.8) * dt;
+    const rawTurnStep = desiredDiff * Math.min(1, dt * turnGain);
+    const clampedTurnStep = THREE.MathUtils.clamp(rawTurnStep, -maxTurnStep, maxTurnStep);
+    player.rotation.y += clampedTurnStep;
     player.rotation.y = Math.atan2(Math.sin(player.rotation.y), Math.cos(player.rotation.y));
   } else {
     body.backwardLockActive = false;
@@ -296,7 +293,7 @@ export function stepCharacterPhysics(
     }
   }
 
-  body.turnInputDelta += ((mag > 0.02 ? desiredDiff : 0) - body.turnInputDelta) * Math.min(1, dt * 14);
+  body.turnInputDelta += ((mag > 0.05 ? desiredDiff : 0) - body.turnInputDelta) * Math.min(1, dt * 14);
 
   const deltaYaw = Math.atan2(Math.sin(player.rotation.y - prevYaw), Math.cos(player.rotation.y - prevYaw));
   const rawTurnRate = deltaYaw / Math.max(dt, 0.001);
@@ -307,7 +304,7 @@ export function stepCharacterPhysics(
     body.vx *= brake;
     body.vz *= brake;
   } else {
-    const accel = mag > 0.02 ? (effectiveMode === 'sprint' ? 22.0 : 25.0) : 14.5;
+    const accel = mag > 0.05 ? (effectiveMode === 'sprint' ? 22.0 : 25.0) : 14.5;
     const blend = Math.min(1, accel * dt);
     body.vx += (targetVx - body.vx) * blend;
     body.vz += (targetVz - body.vz) * blend;
