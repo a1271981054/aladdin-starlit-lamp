@@ -398,7 +398,11 @@ function syncDropdownSelection(id: ChapterId): void {
   }
 }
 
-async function enterOpenWorld(id: ChapterId, fromSaved = false): Promise<void> {
+async function enterOpenWorld(
+  id: ChapterId,
+  fromSaved = false,
+  mode: 'story' | 'saved' | 'cave_trial' | 'landmark' = fromSaved ? 'saved' : 'story'
+): Promise<void> {
   const token = ++loadToken;
   const meta = CHAPTER_METAS[id];
 
@@ -407,8 +411,8 @@ async function enterOpenWorld(id: ChapterId, fromSaved = false): Promise<void> {
   hud.classList.add('hidden');
   loadingScreen.classList.remove('hidden');
   loadingBg.style.backgroundImage = `url('${meta.backdrop}')`;
-  loadingTag.textContent = fromSaved ? '读取存档 · 阿格拉巴' : meta.tag;
-  loadingTitle.textContent = fromSaved ? '欢迎回到星夜城邦' : meta.title;
+  loadingTag.textContent = mode === 'saved' ? '读取存档 · 阿格拉巴' : meta.tag;
+  loadingTitle.textContent = mode === 'saved' ? '欢迎回到星夜城邦' : meta.title;
   loadingQuote.textContent = meta.quote;
   setProgress(15);
 
@@ -420,12 +424,14 @@ async function enterOpenWorld(id: ChapterId, fromSaved = false): Promise<void> {
   questBoardModal.classList.add('hidden');
   subtitleBar.classList.add('hidden');
 
-  if (fromSaved && activeWorld) {
+  if (mode === 'saved' && activeWorld) {
     activeWorld.dispose();
     activeWorld = null;
   }
 
-  gameState.useSavedGame = fromSaved;
+  // When launching Cave Trial or Landmark from Title Screen, hydrate any existing save first so main progress is never wiped
+  const hydrateExistingSave = mode === 'saved' || ((mode === 'cave_trial' || mode === 'landmark') && hasSaveData());
+  gameState.useSavedGame = hydrateExistingSave;
 
   if (!activeWorld) {
     let pct = 18;
@@ -451,13 +457,16 @@ async function enterOpenWorld(id: ChapterId, fromSaved = false): Promise<void> {
     }
   }
 
-  if (!fromSaved) {
+  if (mode === 'cave_trial') {
+    activeWorld.enterCaveTrial();
+    syncDropdownSelection('ch2');
+  } else if (mode !== 'saved') {
     activeWorld.jumpToChapterBeat(id);
     syncDropdownSelection(id);
   }
   renderPass.scene = activeWorld.scene;
   renderPass.camera = activeWorld.camera;
-  input.resetCamera(0, 0.28);
+  resizeViewport();
 
   setProgress(100);
   await new Promise((r) => setTimeout(r, 150));
@@ -472,21 +481,21 @@ populateFastTravelList();
 refreshContinueButton();
 
 btnContinueSave.addEventListener('click', () => {
-  void enterOpenWorld('ch1', true);
+  void enterOpenWorld('ch1', true, 'saved');
 });
 
 document.getElementById('btn-start-game')!.addEventListener('click', () => {
-  void enterOpenWorld('ch1', false);
+  void enterOpenWorld('ch1', false, 'story');
 });
 
 document.getElementById('btn-quick-cave')!.addEventListener('click', () => {
-  void enterOpenWorld('ch2', false);
+  void enterOpenWorld('ch2', false, 'cave_trial');
 });
 
 document.querySelectorAll<HTMLButtonElement>('.landmark-orb-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const ch = btn.dataset.chapter as ChapterId | undefined;
-    if (ch) void enterOpenWorld(ch, false);
+    if (ch) void enterOpenWorld(ch, false, ch === 'ch2' ? 'cave_trial' : 'landmark');
   });
 });
 

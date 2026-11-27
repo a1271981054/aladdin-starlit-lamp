@@ -139,6 +139,7 @@ export interface OpenWorldController {
   skipTimeHours: (deltaHours: number) => void;
   fastTravelTo: (pinId: string) => void;
   jumpToChapterBeat: (id: ChapterId) => void;
+  enterCaveTrial: () => void;
   startCaveReplayCheckpoint: () => void;
   toggleCarpetFlight: () => void;
   cycleMood: () => TimeMood;

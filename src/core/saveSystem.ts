@@ -29,6 +29,15 @@ export interface SaveData {
   caveWindDone?: boolean;
   caveLightDone?: boolean;
   caveRewardClaimed?: boolean;
+  caveChallengeActive?: boolean;
+  caveActiveWish?: 'wind' | 'light' | null;
+  caveNeedWish?: boolean;
+  caveRingsCleared?: number[];
+  mirror1Step?: number;
+  mirror2Step?: number;
+  muralDiscovered?: boolean;
+  cameraYaw?: number;
+  cameraPitch?: number;
   finaleChoice?: 'free_genie' | 'bless_city' | null;
 }
 

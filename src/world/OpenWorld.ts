@@ -306,10 +306,13 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   const goldPileMat = new THREE.MeshStandardMaterial({
     map: goldPBR.map,
     bumpMap: goldPBR.bumpMap,
-    bumpScale: 0.07,
+    bumpScale: 0.04,
     roughnessMap: goldPBR.roughnessMap,
-    metalness: 0.78,
-    roughness: 0.32
+    color: 0xc9963a,
+    metalness: 0.36,
+    roughness: 0.64,
+    emissive: 0x1a0f02,
+    emissiveIntensity: 0.12
   });
 
   // Central Bazaar Courtyard Disc + Cross Avenues
@@ -411,14 +414,25 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     blueStreamers.push(ribbon);
   }
 
-  // Lion Eye High Window Rim & Hanging Golden Wind Chimes at (66.2, 11.4, -16)
-  const highWindowFrame = new THREE.Mesh(
-    new THREE.TorusGeometry(2.6, 0.28, 10, 28),
-    new THREE.MeshStandardMaterial({ color: 0x62f2ff, emissive: 0x1cb4ff, emissiveIntensity: 0.9 })
-  );
+  // Lion Eye High Window Rim, Wind Seal & Hanging Golden Wind Chimes at (66.2, 11.4, -16)
+  const highWindowFrameMat = new THREE.MeshStandardMaterial({
+    color: 0x62f2ff,
+    emissive: 0x1cb4ff,
+    emissiveIntensity: 0.9
+  });
+  const highWindowFrame = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.28, 10, 28), highWindowFrameMat);
   highWindowFrame.position.set(66.2, 11.4, -16);
   highWindowFrame.rotation.y = Math.PI / 2;
   scene.add(highWindowFrame);
+
+  const highWindowSeal = new THREE.Mesh(
+    new THREE.CircleGeometry(2.45, 24),
+    new THREE.MeshBasicMaterial({ color: 0xff7e4a, transparent: true, opacity: 0.24, side: THREE.DoubleSide })
+  );
+  highWindowSeal.position.set(66.2, 11.4, -16);
+  highWindowSeal.rotation.y = Math.PI / 2;
+  highWindowSeal.visible = false;
+  scene.add(highWindowSeal);
 
   const windChimeProp = new THREE.Group();
   const chimeBarMat = new THREE.MeshStandardMaterial({ color: 0xffdc76, emissive: 0x8c5c12, metalness: 0.86, roughness: 0.22 });
@@ -454,12 +468,18 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   scene.add(caveSafetyLedge);
 
   const caveRings = [
-    new THREE.Vector3(77, 6.8, -11.5),
+    new THREE.Vector3(76.0, 7.2, -10.5),
     new THREE.Vector3(71.5, 10.2, -19.5)
   ].map((p) => {
     const m = new THREE.Mesh(
-      new THREE.TorusGeometry(2.3, 0.2, 10, 28),
-      new THREE.MeshStandardMaterial({ color: 0x52f2ff, emissive: 0x1cb4ff, emissiveIntensity: 0.9 })
+      new THREE.TorusGeometry(2.4, 0.24, 10, 28),
+      new THREE.MeshStandardMaterial({
+        color: 0x52f2ff,
+        emissive: 0x1cb4ff,
+        emissiveIntensity: 0.95,
+        transparent: true,
+        opacity: 1
+      })
     );
     m.position.copy(p);
     m.rotation.y = Math.PI * 0.35;
@@ -468,43 +488,65 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     return { pos: p, mesh: m, cleared: false };
   });
 
-  // Light Route Props: 2 Bronze Mirrors on Crescent Pedestals, Beams, Secret Steps, Mural & Side Exit
-  const mirrorMat = new THREE.MeshStandardMaterial({ color: 0xf4c356, metalness: 0.88, roughness: 0.18, emissive: 0x3b2404 });
+  // Light Route Props: High-contrast Bronze Mirrors on Lapis Pedestals, Beams, Secret Steps, Mural & Side Exit
+  const mirrorDishMat = new THREE.MeshStandardMaterial({
+    color: 0xa8f7ff,
+    metalness: 0.65,
+    roughness: 0.14,
+    emissive: 0x2a88a8,
+    emissiveIntensity: 0.65
+  });
+  const mirrorPedMat = new THREE.MeshStandardMaterial({ color: 0x1c2c58, roughness: 0.52, metalness: 0.25 });
   function createBronzeMirrorMesh(x: number, z: number): THREE.Group {
     const g = new THREE.Group();
-    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.88, 1.15, 10), carvedMat);
-    ped.position.y = 0.58;
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.95, 1.2, 10), mirrorPedMat);
+    ped.position.y = 0.6;
+    const baseHaloMat = new THREE.MeshBasicMaterial({ color: 0x5ce8ff, transparent: true, opacity: 0.78, side: THREE.DoubleSide });
+    const baseHalo = new THREE.Mesh(new THREE.RingGeometry(1.05, 1.38, 24), baseHaloMat);
+    baseHalo.rotation.x = -Math.PI / 2;
+    baseHalo.position.y = 0.08;
+    const lockRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.86, 0.08, 8, 24),
+      new THREE.MeshBasicMaterial({ color: 0x38ffae, transparent: true, opacity: 0.92 })
+    );
+    lockRing.position.y = 1.55;
+    lockRing.visible = false;
     const rotor = new THREE.Group();
     rotor.position.y = 1.55;
-    const dish = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.14, 18), mirrorMat);
-    dish.rotation.x = Math.PI / 2;
-    const gem = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.22, 0),
-      new THREE.MeshStandardMaterial({ color: 0xffe47a, emissive: 0xffaa2b, emissiveIntensity: 0.9 })
+    const rim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.7, 0.09, 8, 20),
+      new THREE.MeshStandardMaterial({ color: 0xf4c356, metalness: 0.85, roughness: 0.22 })
     );
-    gem.position.y = 0.78;
-    rotor.add(dish, gem);
-    g.add(ped, rotor);
+    const dish = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.66, 0.12, 18), mirrorDishMat);
+    dish.rotation.x = Math.PI / 2;
+    const gemMat = new THREE.MeshStandardMaterial({ color: 0xffe47a, emissive: 0xffaa2b, emissiveIntensity: 1.0 });
+    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), gemMat);
+    gem.position.y = 0.88;
+    rotor.add(rim, dish, gem);
+    g.add(ped, baseHalo, lockRing, rotor);
     g.userData.rotor = rotor;
+    g.userData.gem = gem;
+    g.userData.baseHalo = baseHalo;
+    g.userData.lockRing = lockRing;
     g.position.set(x, getWorldGroundY(x, z), z);
     scene.add(g);
     return g;
   }
-  const mirror1Obj = createBronzeMirrorMesh(79.5, -11.5);
-  const mirror2Obj = createBronzeMirrorMesh(88.5, -19.5);
+  const mirror1Obj = createBronzeMirrorMesh(78.0, -9.8);
+  const mirror2Obj = createBronzeMirrorMesh(89.0, -20.2);
 
-  const beamMat = new THREE.MeshBasicMaterial({ color: 0xffeb88, transparent: true, opacity: 0.62 });
-  const mirrorBeam1 = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 1, 8), beamMat);
+  const beamMat = new THREE.MeshBasicMaterial({ color: 0x7effd8, transparent: true, opacity: 0.72 });
+  const mirrorBeam1 = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, 1, 8), beamMat);
   mirrorBeam1.geometry.translate(0, 0.5, 0);
   mirrorBeam1.geometry.rotateX(Math.PI / 2);
-  mirrorBeam1.position.set(79.5, 1.6, -11.5);
+  mirrorBeam1.position.set(78.0, 1.68, -9.8);
   mirrorBeam1.visible = false;
   scene.add(mirrorBeam1);
 
   const mirrorBeam2 = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, 1, 8), beamMat);
   mirrorBeam2.geometry.translate(0, 0.5, 0);
   mirrorBeam2.geometry.rotateX(Math.PI / 2);
-  mirrorBeam2.position.set(88.5, 1.6, -19.5);
+  mirrorBeam2.position.set(89.0, 1.68, -20.2);
   mirrorBeam2.visible = false;
   scene.add(mirrorBeam2);
 
@@ -517,7 +559,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   scene.add(crescentWallSign);
 
   const secretChamberGroup = new THREE.Group();
-  const stepMat = new THREE.MeshStandardMaterial({ color: 0x6ef6ff, emissive: 0x2088aa, emissiveIntensity: 0.65, roughness: 0.35 });
+  const stepMat = new THREE.MeshStandardMaterial({ color: 0x6ef6ff, emissive: 0x2088aa, emissiveIntensity: 0.72, roughness: 0.35 });
   for (let s = 0; s < 5; s++) {
     const step = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.32, 1.35), stepMat);
     step.position.set(92 - s * 1.4, 0.16 + (s % 2) * 0.08, -23.5 - s * 1.0);
@@ -529,39 +571,73 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     new THREE.BoxGeometry(6.4, 3.8, 0.35),
     new THREE.MeshStandardMaterial({ color: 0xb88438, roughness: 0.4, metalness: 0.5 })
   );
-  muralFrame.position.set(85.5, 3.0, -27.2);
+  muralFrame.position.set(85.5, 3.0, -28.2);
   const muralPainting = new THREE.Mesh(
     new THREE.PlaneGeometry(5.8, 3.25),
     new THREE.MeshStandardMaterial({ map: muralTex, emissive: 0x3b2a14, emissiveIntensity: 0.45, roughness: 0.5 })
   );
-  muralPainting.position.set(85.5, 3.0, -27.0);
-  const muralLight = new THREE.PointLight(0xffcf74, 24, 16);
-  muralLight.position.set(85.5, 4.4, -24.8);
+  muralPainting.position.set(85.5, 3.0, -28.0);
+  const muralLight = new THREE.PointLight(0xffcf74, 20, 16);
+  muralLight.position.set(85.5, 4.4, -25.4);
+
+  // Glowing emerald-gold floor runes guiding from Mural -> Side Exit Portal (72, 2.0, -28.5)
+  const guideRuneMat = new THREE.MeshStandardMaterial({ color: 0x52ffca, emissive: 0x1cb88a, emissiveIntensity: 0.85 });
+  for (let gIdx = 0; gIdx < 5; gIdx++) {
+    const rune = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.68, 0.14, 12), guideRuneMat);
+    rune.position.set(84 - gIdx * 2.75, 0.12, -27.2 - gIdx * 0.3);
+    secretChamberGroup.add(rune);
+  }
   const secretExitPortal = new THREE.Mesh(
-    new THREE.TorusGeometry(2.1, 0.2, 10, 28),
-    new THREE.MeshStandardMaterial({ color: 0xffd76e, emissive: 0xffa629, emissiveIntensity: 0.9 })
+    new THREE.TorusGeometry(2.15, 0.24, 10, 28),
+    new THREE.MeshStandardMaterial({ color: 0x5affc8, emissive: 0x20d696, emissiveIntensity: 1.0 })
   );
   secretExitPortal.position.set(72, 2.0, -28.5);
-  secretChamberGroup.add(muralFrame, muralPainting, muralLight, secretExitPortal);
+  const secretExitCore = new THREE.Mesh(
+    new THREE.CircleGeometry(1.95, 24),
+    new THREE.MeshBasicMaterial({ color: 0x8effdf, transparent: true, opacity: 0.32, side: THREE.DoubleSide })
+  );
+  secretExitCore.position.set(72, 2.0, -28.5);
+  const secretExitLight = new THREE.PointLight(0x4bffc4, 18, 13);
+  secretExitLight.position.set(72, 2.6, -27.5);
+  secretChamberGroup.add(muralFrame, muralPainting, muralLight, secretExitPortal, secretExitCore, secretExitLight);
   secretChamberGroup.visible = false;
   scene.add(secretChamberGroup);
 
-  // Cave Coin Mound & Central Stone Pedestal
-  const goldMound = new THREE.Mesh(new THREE.SphereGeometry(5.6, 20, 12), goldPileMat);
-  goldMound.scale.set(1.2, 0.34, 1.1);
-  goldMound.position.set(83, 0.25, -16);
+  // Sculpted Cave Coin Dais + High-Contrast Pedestal & Rim Light for Old Oil Lamp
+  const goldMound = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.6, 0.72, 18), goldPileMat);
+  goldMound.position.set(83, 0.4, -16);
   goldMound.receiveShadow = true;
   scene.add(goldMound);
 
-  const lampPedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.55, 1.35, 10), carvedMat);
-  lampPedestal.position.set(83, 2.15, -16);
+  const lampPedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.48, 1.3, 10), carvedMat);
+  lampPedestal.position.set(83, 1.41, -16);
   lampPedestal.castShadow = true;
   scene.add(lampPedestal);
 
-  const caveLight = new THREE.PointLight(0xffcb6e, 38, 32);
+  const lampVelvetPad = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.88, 0.98, 0.16, 16),
+    new THREE.MeshStandardMaterial({ color: 0x16285a, roughness: 0.55 })
+  );
+  lampVelvetPad.position.set(83, 2.14, -16);
+  scene.add(lampVelvetPad);
+
+  const lampHaloRing = new THREE.Mesh(
+    new THREE.RingGeometry(1.4, 1.75, 24),
+    new THREE.MeshBasicMaterial({ color: 0x6ef6ff, transparent: true, opacity: 0.72, side: THREE.DoubleSide })
+  );
+  lampHaloRing.rotation.x = -Math.PI / 2;
+  lampHaloRing.position.set(83, 0.82, -16);
+  scene.add(lampHaloRing);
+
+  const lampRimLight = new THREE.PointLight(0x8ff8ff, 14, 10);
+  lampRimLight.position.set(83, 3.4, -16);
+  scene.add(lampRimLight);
+
+  const caveLight = new THREE.PointLight(0xffcb6e, 22, 34);
   caveLight.position.set(83, 9.5, -16);
   scene.add(caveLight);
-  const caveGodRay = createGodRayCone(12, 3.8, 0xffd77d);
+  const caveGodRay = createGodRayCone(11, 3.2, 0xffd77d);
+  (caveGodRay.material as THREE.MeshBasicMaterial).opacity = 0.12;
   caveGodRay.position.set(83, 7.2, -16);
   scene.add(caveGodRay);
 
@@ -733,9 +809,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
 
   // Treasure Chests beacons immediate, chest GLBs streamed in Stage 2
   const chestSpots: Array<[number, number, number]> = [
-    [79, -12, 0.3],
-    [87, -14, -0.5],
-    [81, -21, 0.8],
+    [92, -12, 0.3],
+    [93, -17, -0.5],
+    [75, -21, 0.8],
     [41, 6.5, 0.1]
   ];
   const chestEntities: Array<{ x: number; z: number; y: number; beacon: THREE.Mesh; holder: THREE.Group; opened: boolean }> = [];
@@ -911,7 +987,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   circles.push(princessCircle, magicianCircle, genieCircle);
 
   // Cave Lamp & Rooftop Shrine Lamp
-  lampCaveModel.position.set(83, 2.85, -16);
+  lampCaveModel.position.set(83, 2.26, -16);
   scene.add(lampCaveModel);
   lampShrineModel.position.set(-48, 4.35, -11);
   lampShrineModel.visible = false;
@@ -1129,6 +1205,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   // Replayable 2-Route Lion Cave State
   let caveChallengeActive = false;
   let caveActiveWish: 'wind' | 'light' | null = null;
+  let caveNeedWish = false;
   let caveWindDone = false;
   let caveLightDone = false;
   let caveRewardClaimed = false;
@@ -1137,6 +1214,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   let lightDoorOpen = false;
   let muralDiscovered = false;
   let windChimePlayed = false;
+  const windSafePos = new THREE.Vector3(81.5, 4.6, -15.5);
+  let windSafeYaw = Math.atan2(76.0 - 81.5, -10.5 - -15.5);
+  let windGateHintCooldown = 0;
   let palaceTruthRevealed = false;
   let finaleChoice: 'free_genie' | 'bless_city' | null = null;
   let startVoiceTimer = !ctx.state.useSavedGame ? 1.2 : -1;
@@ -1154,14 +1234,46 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
 
   const questBeacon = new THREE.Mesh(
     new THREE.RingGeometry(1.1, 1.45, 24),
-    new THREE.MeshBasicMaterial({ color: 0xffd564, transparent: true, opacity: 0.75, side: THREE.DoubleSide })
+    new THREE.MeshBasicMaterial({ color: 0xffd564, transparent: true, opacity: 0.78, side: THREE.DoubleSide })
   );
   questBeacon.rotation.x = -Math.PI / 2;
   scene.add(questBeacon);
 
+  const questPillarGeo = new THREE.CylinderGeometry(0.16, 0.52, 6.0, 12, 1, true);
+  questPillarGeo.translate(0, 3.0, 0);
+  const questPillar = new THREE.Mesh(
+    questPillarGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xffdf7a,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    })
+  );
+  scene.add(questPillar);
+
+  const questDiamond = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.38, 0),
+    new THREE.MeshStandardMaterial({ color: 0xffe47a, emissive: 0xffaa2b, emissiveIntensity: 1.0 })
+  );
+  scene.add(questDiamond);
+
+  function snapCameraToInput(): void {
+    const dist = flying ? 6.4 : sittingOnBench ? 4.8 : 5.2;
+    const horiz = Math.cos(ctx.input.pitch) * dist;
+    const vert = Math.sin(ctx.input.pitch) * dist + (flying ? 2.1 : 1.75);
+    const camX = aladdin.position.x + Math.sin(ctx.input.yaw) * horiz;
+    const camZ = aladdin.position.z + Math.cos(ctx.input.yaw) * horiz;
+    const camGround = getWorldGroundY(camX, camZ);
+    camera.position.set(camX, Math.max(camGround + 0.75, aladdin.position.y + vert), camZ);
+    camera.lookAt(aladdin.position.x, aladdin.position.y + 1.25, aladdin.position.z);
+  }
+
   function alignBehindPlayerCamera(pitch = 0.26): void {
     const behind = Math.atan2(Math.sin(aladdin.rotation.y + Math.PI), Math.cos(aladdin.rotation.y + Math.PI));
     ctx.input.resetCamera(behind, pitch);
+    snapCameraToInput();
   }
 
   function syncCaveVisuals(): void {
@@ -1170,12 +1282,45 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     const isLight = caveChallengeActive && caveActiveWish === 'light';
     updraftGroup.visible = isWind;
     caveSafetyLedge.visible = true;
-    for (const r of caveRings) {
+    lampHaloRing.visible = lampCaveModel.visible;
+    lampRimLight.intensity = lampCaveModel.visible ? 14 : 0;
+    caveGodRay.visible = !caveChallengeActive;
+
+    for (let i = 0; i < caveRings.length; i++) {
+      const r = caveRings[i];
       r.mesh.visible = isWind && !r.cleared;
+      const mat = r.mesh.material as THREE.MeshStandardMaterial;
+      if (i === 0) {
+        mat.color.setHex(0x52f2ff);
+        mat.emissive.setHex(0x1cb4ff);
+        mat.opacity = 1;
+      } else {
+        const ring0Done = caveRings[0].cleared;
+        mat.color.setHex(ring0Done ? 0x5effb8 : 0x52f2ff);
+        mat.emissive.setHex(ring0Done ? 0x19c47d : 0x105577);
+        mat.opacity = ring0Done ? 1 : 0.34;
+      }
+    }
+
+    const bothWindCleared = caveRings[0].cleared && caveRings[1].cleared;
+    highWindowSeal.visible = isWind && !bothWindCleared;
+    if (isWind && bothWindCleared) {
+      highWindowFrameMat.color.setHex(0x5affb0);
+      highWindowFrameMat.emissive.setHex(0x1ec878);
+    } else {
+      highWindowFrameMat.color.setHex(0x62f2ff);
+      highWindowFrameMat.emissive.setHex(0x1cb4ff);
     }
 
     const r1 = mirror1Obj.userData.rotor as THREE.Object3D | undefined;
     const r2 = mirror2Obj.userData.rotor as THREE.Object3D | undefined;
+    const g1 = mirror1Obj.userData.gem as THREE.Mesh | undefined;
+    const g2 = mirror2Obj.userData.gem as THREE.Mesh | undefined;
+    const h1 = mirror1Obj.userData.baseHalo as THREE.Mesh | undefined;
+    const h2 = mirror2Obj.userData.baseHalo as THREE.Mesh | undefined;
+    const l1 = mirror1Obj.userData.lockRing as THREE.Mesh | undefined;
+    const l2 = mirror2Obj.userData.lockRing as THREE.Mesh | undefined;
+
     const m1Angle = (mirror1Step % 8) * (Math.PI / 4);
     const m2Angle = (mirror2Step % 8) * (Math.PI / 4);
     if (r1) r1.rotation.y = m1Angle;
@@ -1185,21 +1330,42 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     const m2Aligned = m1Aligned && mirror2Step % 8 === 2;
     lightDoorOpen = isLight && m2Aligned;
 
+    if (l1) l1.visible = isLight && m1Aligned;
+    if (l2) l2.visible = isLight && m2Aligned;
+    if (g1) {
+      const m = g1.material as THREE.MeshStandardMaterial;
+      m.color.setHex(m1Aligned ? 0x4bffb0 : 0xffe47a);
+      m.emissive.setHex(m1Aligned ? 0x16c87a : 0xffaa2b);
+    }
+    if (h1) {
+      (h1.material as THREE.MeshBasicMaterial).color.setHex(m1Aligned ? 0x38ffae : 0x5ce8ff);
+    }
+    if (g2) {
+      const m = g2.material as THREE.MeshStandardMaterial;
+      m.color.setHex(m2Aligned ? 0x4bffb0 : m1Aligned ? 0xffe47a : 0x7a8ca8);
+      m.emissive.setHex(m2Aligned ? 0x16c87a : m1Aligned ? 0xffaa2b : 0x22334d);
+    }
+    if (h2) {
+      const hm = h2.material as THREE.MeshBasicMaterial;
+      hm.color.setHex(m2Aligned ? 0x38ffae : 0x5ce8ff);
+      hm.opacity = m1Aligned ? 0.85 : 0.3;
+    }
+
     mirrorBeam1.visible = isLight;
     if (isLight) {
-      // Base angle points toward Mirror 2 when step===2 (from (79.5,-11.5) to (88.5,-19.5))
-      const baseYaw1 = Math.atan2(88.5 - 79.5, -19.5 - -11.5);
+      // Base angle points toward Mirror 2 when step===2 (from (78.0,-9.8) to (89.0,-20.2))
+      const baseYaw1 = Math.atan2(89.0 - 78.0, -20.2 - -9.8);
       const offsetYaw1 = ((mirror1Step % 8) - 2) * (Math.PI / 4);
-      const len1 = m1Aligned ? Math.hypot(88.5 - 79.5, -19.5 - -11.5) : 7.2;
+      const len1 = m1Aligned ? Math.hypot(89.0 - 78.0, -20.2 - -9.8) : 7.2;
       mirrorBeam1.scale.set(1, 1, len1);
       mirrorBeam1.rotation.y = baseYaw1 + offsetYaw1;
     }
 
     mirrorBeam2.visible = isLight && m1Aligned;
     if (mirrorBeam2.visible) {
-      const baseYaw2 = Math.atan2(95.5 - 88.5, -22.5 - -19.5);
+      const baseYaw2 = Math.atan2(95.5 - 89.0, -22.5 - -20.2);
       const offsetYaw2 = ((mirror2Step % 8) - 2) * (Math.PI / 4);
-      const len2 = m2Aligned ? Math.hypot(95.5 - 88.5, -22.5 - -19.5) : 6.4;
+      const len2 = m2Aligned ? Math.hypot(95.5 - 89.0, -22.5 - -20.2) : 6.4;
       mirrorBeam2.scale.set(1, 1, len2);
       mirrorBeam2.rotation.y = baseYaw2 + offsetYaw2;
     }
@@ -1436,6 +1602,15 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       caveWindDone,
       caveLightDone,
       caveRewardClaimed,
+      caveChallengeActive,
+      caveActiveWish,
+      caveNeedWish,
+      caveRingsCleared: caveRings.map((r, i) => (r.cleared ? i : -1)).filter((i) => i >= 0),
+      mirror1Step,
+      mirror2Step,
+      muralDiscovered,
+      cameraYaw: ctx.input.yaw,
+      cameraPitch: ctx.input.pitch,
       finaleChoice
     });
     if (!quiet) {
@@ -1477,12 +1652,86 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       aladdin.position.set(saved.playerPos.x, saved.playerPos.y, saved.playerPos.z);
       aladdin.rotation.y = saved.playerYaw ?? Math.PI;
       carpetCruiseY = Math.max(saved.playerPos.y, 4);
-      alignBehindPlayerCamera();
+      if (typeof saved.cameraYaw === 'number') {
+        ctx.input.resetCamera(saved.cameraYaw, saved.cameraPitch ?? 0.26);
+        snapCameraToInput();
+      } else {
+        alignBehindPlayerCamera();
+      }
     }
+
+    const inCaveZone = Boolean(
+      saved.playerPos && saved.playerPos.x > 65 && Math.abs(saved.playerPos.z + 16) < 16
+    );
+    let openCaveWishAfterLoad = false;
+
+    if (typeof saved.caveChallengeActive === 'boolean') {
+      caveChallengeActive = saved.caveChallengeActive;
+      caveActiveWish = saved.caveActiveWish ?? null;
+      caveNeedWish = Boolean(saved.caveNeedWish);
+      mirror1Step = saved.mirror1Step ?? 0;
+      mirror2Step = saved.mirror2Step ?? 0;
+      muralDiscovered = Boolean(saved.muralDiscovered);
+      for (const idx of saved.caveRingsCleared ?? []) {
+        if (caveRings[idx]) caveRings[idx].cleared = true;
+      }
+      if (caveRings[1].cleared) {
+        windSafePos.set(71.5, 10.2, -19.5);
+        windSafeYaw = Math.atan2(66.2 - 71.5, -16 - -19.5);
+      } else if (caveRings[0].cleared) {
+        windSafePos.set(76.0, 7.2, -10.5);
+        windSafeYaw = Math.atan2(71.5 - 76.0, -19.5 - -10.5);
+      } else {
+        windSafePos.set(81.5, 4.6, -15.5);
+        windSafeYaw = Math.atan2(76.0 - 81.5, -10.5 - -15.5);
+      }
+      if (caveChallengeActive) {
+        genieActivated = true;
+        genie.visible = true;
+        genie.position.set(87.5, 3.8, -16);
+        genie.rotation.y = -Math.PI * 0.5;
+        if (caveActiveWish === 'wind') {
+          flying = true;
+          carpetCruiseY = Math.max(saved.playerPos?.y ?? 4.6, 4.6);
+          if (aladdin.position.y < 3.0) {
+            aladdin.position.y = carpetCruiseY;
+          }
+          ctx.audio.startAmbient('flight');
+        } else if (caveActiveWish === 'light') {
+          flying = false;
+          ctx.audio.startAmbient('mystic');
+        } else {
+          openCaveWishAfterLoad = true;
+        }
+      }
+    } else if (inCaveZone && hasLamp && (!hasCarpet || (!caveWindDone && !caveLightDone))) {
+      // Legacy save inside cave after grabbing lamp: recover cleanly to lamp wish checkpoint
+      caveChallengeActive = true;
+      caveActiveWish = null;
+      caveNeedWish = true;
+      genieActivated = true;
+      genie.visible = true;
+      genie.position.set(87.5, 3.8, -16);
+      genie.rotation.y = -Math.PI * 0.5;
+      mirror1Step = 0;
+      mirror2Step = 0;
+      muralDiscovered = false;
+      for (const r of caveRings) r.cleared = false;
+      aladdin.position.set(81.5, getWorldGroundY(81.5, -15) + 0.12, -15);
+      aladdin.rotation.y = Math.PI * 0.5;
+      alignBehindPlayerCamera();
+      openCaveWishAfterLoad = true;
+      window.setTimeout(() => {
+        ctx.ui.showSubtitle('✦ 已从旧存档恢复至神灯前，可立即重新选择借风或借光路线！', 3800);
+      }, 280);
+    }
+
     if (genieActivated) genie.visible = true;
     if (hasLamp) {
       lampCaveModel.visible = false;
       lampShrineModel.visible = true;
+    } else if (caveChallengeActive) {
+      lampCaveModel.visible = false;
     }
     if (storyStage >= 3) {
       magician.position.set(0, 2.8, -61);
@@ -1510,23 +1759,176 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       }
     }
     syncPlayerEquipment();
+    if (openCaveWishAfterLoad) {
+      window.setTimeout(() => showCaveWishModal(), 250);
+    }
+  }
+
+  interface CaveStepObjective {
+    title: string;
+    description: string;
+    x: number;
+    y: number;
+    z: number;
+    aerial: boolean;
+    color: number;
+  }
+
+  function getActiveCaveStepObjective(): CaveStepObjective | null {
+    const insideCave = aladdin.position.x > 64 && Math.abs(aladdin.position.z + 16) < 16;
+    if (!caveChallengeActive) {
+      if (insideCave && !hasLamp) {
+        return {
+          title: '奇迹狮窟 · 取回旧油灯',
+          description: '沿青金石光环走向中央山巅底座，拾取并擦拭旧油灯。',
+          x: 83,
+          y: 2.5,
+          z: -16,
+          aerial: false,
+          color: 0x6ef6ff
+        };
+      }
+      return null;
+    }
+    if (rubModeActive) {
+      return {
+        title: '奇迹狮窟 · 擦拭旧油灯',
+        description: '在屏幕上方左右来回擦拭神灯，唤醒星夜灯神。',
+        x: 83,
+        y: 2.5,
+        z: -16,
+        aerial: false,
+        color: 0xffd764
+      };
+    }
+    if (caveActiveWish === null) {
+      return {
+        title: '奇迹狮窟 · 向灯神许愿选路',
+        description: '面向星夜灯神选择「借我一阵风」或「照亮藏起来的路」。',
+        x: 87.5,
+        y: 2.8,
+        z: -16,
+        aerial: false,
+        color: 0xffd764
+      };
+    }
+    if (caveActiveWish === 'light') {
+      if (mirror1Step % 8 !== 2) {
+        return {
+          title: '借光之路 (1/4) · 校准第一面铜镜',
+          description: '前往南侧青金石台柱，转动古镜 #1 让金色光束直指东北古镜 #2。',
+          x: 78.0,
+          y: 1.8,
+          z: -9.8,
+          aerial: false,
+          color: 0x6ef6ff
+        };
+      }
+      if (mirror2Step % 8 !== 2) {
+        return {
+          title: '借光之路 (2/4) · 校准第二面铜镜',
+          description: '顺光束前往东北侧，转动古镜 #2 点亮月牙符文石壁与密室阶梯。',
+          x: 89.0,
+          y: 1.8,
+          z: -20.2,
+          aerial: false,
+          color: 0xffe47a
+        };
+      }
+      if (!muralDiscovered) {
+        return {
+          title: '借光之路 (3/4) · 探访密室壁画',
+          description: '走上发光星阶前往北侧壁画前，揭开十年前自由灯神的秘密。',
+          x: 85.5,
+          y: 2.4,
+          z: -26.5,
+          aerial: false,
+          color: 0xffcf74
+        };
+      }
+      return {
+        title: '借光之路 (4/4) · 穿过西侧金色暗门',
+        description: '沿壁画左前方发光地砖向西，穿过金色月牙暗门离开狮窟。',
+        x: 72,
+        y: 2.0,
+        z: -28.5,
+        aerial: false,
+        color: 0x4bffc4
+      };
+    }
+    if (!caveRings[0].cleared) {
+      return {
+        title: '借风之路 (1/3) · 穿过第 1/2 道气流光环',
+        description: '按住「跳跃/上升」乘飞毯爬升，飞过西南空中第一道青蓝光环。',
+        x: caveRings[0].pos.x,
+        y: caveRings[0].pos.y,
+        z: caveRings[0].pos.z,
+        aerial: true,
+        color: 0x52f2ff
+      };
+    }
+    if (!caveRings[1].cleared) {
+      return {
+        title: '借风之路 (2/3) · 穿过第 2/2 道气流光环',
+        description: '继续飞向西北高空，穿过第二道上升气流光环解锁狮首高窗。',
+        x: caveRings[1].pos.x,
+        y: caveRings[1].pos.y,
+        z: caveRings[1].pos.z,
+        aerial: true,
+        color: 0x5effb8
+      };
+    }
+    return {
+      title: '借风之路 (3/3) · 飞跃狮首眼眶高窗',
+      description: '两环已齐！正对正西方发光狮首眼眶高窗直接穿出洞窟！',
+      x: 66.2,
+      y: 11.4,
+      z: -16,
+      aerial: true,
+      color: 0x5affb0
+    };
   }
 
   function updateUI(elapsed: number): void {
     refreshAutoTrackedMainQuest();
     const quests = buildQuests();
     const activeQ = quests.find((q) => q.id === trackedQuestId) ?? quests[0];
-    const ox = activeQ.targetX;
-    const oz = activeQ.targetZ;
+    const caveStep = getActiveCaveStepObjective();
+
+    const ox = caveStep ? caveStep.x : activeQ.targetX;
+    const oz = caveStep ? caveStep.z : activeQ.targetZ;
+    const oy = caveStep ? caveStep.y : getWorldGroundY(ox, oz);
     const distM = Math.round(Math.hypot(ox - aladdin.position.x, oz - aladdin.position.z));
 
-    questBeacon.visible = !activeQ.completed;
-    questBeacon.position.set(ox, getWorldGroundY(ox, oz) + 0.14, oz);
+    const beaconVisible = caveStep ? true : !activeQ.completed;
+    const beaconColor = caveStep ? caveStep.color : 0xffd564;
+    questBeacon.visible = beaconVisible && !(caveStep?.aerial);
+    questPillar.visible = beaconVisible;
+    questDiamond.visible = beaconVisible;
+    (questBeacon.material as THREE.MeshBasicMaterial).color.setHex(beaconColor);
+    (questPillar.material as THREE.MeshBasicMaterial).color.setHex(beaconColor);
+    (questDiamond.material as THREE.MeshStandardMaterial).color.setHex(beaconColor);
+    (questDiamond.material as THREE.MeshStandardMaterial).emissive.setHex(beaconColor);
+
+    const groundAtTarget = getWorldGroundY(ox, oz);
+    questBeacon.position.set(ox, groundAtTarget + 0.14, oz);
     const pulse = 1 + Math.sin(elapsed * 3.5) * 0.14;
     questBeacon.scale.setScalar(pulse);
+    if (caveStep?.aerial) {
+      questPillar.visible = false;
+      questDiamond.position.set(ox, oy + 2.8 + Math.sin(elapsed * 3.2) * 0.28, oz);
+    } else {
+      questPillar.position.set(ox, groundAtTarget + 0.05, oz);
+      questDiamond.position.set(ox, Math.max(groundAtTarget + 3.0, oy + 1.9) + Math.sin(elapsed * 3.2) * 0.26, oz);
+    }
+    questDiamond.rotation.y = elapsed * 2.2;
 
-    const tagPrefix = activeQ.category === 'main' ? '✦ 主线追踪' : '✧ 支线指引';
-    ctx.ui.setQuest(`${tagPrefix} · ${activeQ.title}`, activeQ.description, `目标距离 ${distM}m`);
+    if (caveStep) {
+      ctx.ui.setQuest(`✦ ${caveStep.title}`, caveStep.description, `目标距离 ${distM}m`);
+    } else {
+      const tagPrefix = activeQ.category === 'main' ? '✦ 主线追踪' : '✧ 支线指引';
+      ctx.ui.setQuest(`${tagPrefix} · ${activeQ.title}`, activeQ.description, `目标距离 ${distM}m`);
+    }
 
     ctx.ui.updateHudState(
       {
@@ -1578,37 +1980,46 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     ctx.ui.showWishModal(options, (id) => {
       ctx.ui.hideWishModal();
       caveChallengeActive = true;
+      caveNeedWish = false;
       if (id === 'wind') {
         caveActiveWish = 'wind';
         flying = true;
+        aladdin.position.set(81.5, 4.6, -15.5);
         carpetCruiseY = 4.6;
+        windSafePos.set(81.5, 4.6, -15.5);
+        windSafeYaw = Math.atan2(76.0 - 81.5, -10.5 - -15.5);
         for (const r of caveRings) {
           r.cleared = false;
-          (r.mesh.material as THREE.MeshStandardMaterial).color.setHex(0x52f2ff);
-          (r.mesh.material as THREE.MeshStandardMaterial).emissive.setHex(0x1cb4ff);
         }
+        aladdin.rotation.y = Math.atan2(caveRings[0].pos.x - aladdin.position.x, caveRings[0].pos.z - aladdin.position.z);
+        alignBehindPlayerCamera(0.24);
         ctx.audio.playSummon();
         ctx.audio.playVoice('aladdin_wish_wind');
         ctx.audio.startAmbient('flight');
-        ctx.ui.showSubtitle('✦ 飞毯腾空！乘着上升气流穿过两道光环，飞出高处的狮首眼眶！', 4000);
+        ctx.ui.showSubtitle('✦ 飞毯腾空！依次穿过 2 道光环后，即可从高处狮首眼眶飞出！', 4000);
       } else {
         caveActiveWish = 'light';
         flying = false;
         mirror1Step = 0;
         mirror2Step = 0;
         muralDiscovered = false;
+        aladdin.rotation.y = Math.atan2(78.0 - aladdin.position.x, -9.8 - aladdin.position.z);
+        alignBehindPlayerCamera(0.26);
         ctx.audio.playSummon();
         ctx.audio.playVoice('aladdin_wish_light');
         ctx.audio.startAmbient('mystic');
-        ctx.ui.showSubtitle('✦ 灯光指向底座古镜！靠近并转动两面青铜镜，把光束引向东北月牙符文石壁！', 4200);
+        ctx.ui.showSubtitle('✦ 灯光指向南侧底座古镜 #1！校准两面青铜镜，把光束引向东北月牙石壁！', 4200);
       }
       syncPlayerEquipment();
+      updateUI(0);
+      saveNow(true);
     });
   }
 
   function completeCaveEscape(route: 'wind' | 'light'): void {
     caveChallengeActive = false;
     caveActiveWish = null;
+    caveNeedWish = false;
     if (route === 'wind') {
       caveWindDone = true;
     } else {
@@ -1619,8 +2030,10 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     hasCape = true;
     ctx.state.hasRoyalOutfit = true;
     storyStage = Math.max(storyStage, 3);
-    magician.position.set(0, 2.8, -61);
-    magician.rotation.y = 0;
+    if (!magicianAsleep && storyStage < 5) {
+      magician.position.set(0, 2.8, -61);
+      magician.rotation.y = 0;
+    }
     genie.position.set(-49, 3.8, -15);
     genie.rotation.y = Math.PI * 0.3;
     lampShrineModel.visible = true;
@@ -1640,7 +2053,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       ctx.ui.showSubtitle('✦ 飞跃狮首眼眶！旧风铃响起，阿格拉巴的璀璨夜市尽收眼底！', 4200);
     } else {
       flying = false;
-      aladdin.position.set(67, getWorldGroundY(67, -29.5) + 0.15, -29.5);
+      aladdin.position.set(62.5, getWorldGroundY(62.5, -30.5) + 0.15, -30.5);
       aladdin.rotation.y = -Math.PI * 0.75;
       ctx.audio.playVoice('aladdin_escape_light');
       ctx.ui.showSubtitle('✦ 穿过月牙密道！壁画中灯神的秘密已记入旅途手札，自由飞毯也已解封！', 4200);
@@ -1648,7 +2061,8 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
 
     alignBehindPlayerCamera();
     syncPlayerEquipment();
-    saveNow();
+    updateUI(0);
+    saveNow(true);
 
     ctx.ui.showCavePostcardModal({
       justCompleted: route,
@@ -1677,18 +2091,47 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     genie.rotation.y = -Math.PI * 0.5;
     caveChallengeActive = true;
     caveActiveWish = null;
+    caveNeedWish = true;
     mirror1Step = 0;
     mirror2Step = 0;
     lightDoorOpen = false;
     muralDiscovered = false;
     windChimePlayed = false;
+    windSafePos.set(81.5, 4.6, -15.5);
+    windSafeYaw = Math.atan2(76.0 - 81.5, -10.5 - -15.5);
     for (const r of caveRings) r.cleared = false;
     aladdin.position.set(81.5, getWorldGroundY(81.5, -15) + 0.12, -15);
     aladdin.rotation.y = Math.PI / 2;
     body.vx = body.vy = body.vz = 0;
     alignBehindPlayerCamera();
     syncPlayerEquipment();
+    updateUI(0);
+    saveNow(true);
     showCaveWishModal();
+  }
+
+  function enterCaveTrial(): void {
+    sittingOnBench = false;
+    flying = false;
+    hasRing = true;
+    storyStage = Math.max(storyStage, 1);
+    skyAtmo.setMood('dusk');
+    ctx.audio.startAmbient('mystic');
+    if (hasLamp) {
+      startCaveReplayCheckpoint();
+      return;
+    }
+    caveChallengeActive = false;
+    caveActiveWish = null;
+    caveNeedWish = false;
+    trackedQuestId = 'm3_lamp';
+    aladdin.position.set(74.5, getWorldGroundY(74.5, -16) + 0.15, -16);
+    aladdin.rotation.y = Math.PI * 0.5;
+    body.vx = body.vy = body.vz = 0;
+    alignBehindPlayerCamera(0.24);
+    syncPlayerEquipment();
+    updateUI(0);
+    ctx.ui.showSubtitle('✦ 进入奇迹狮窟秘宝内殿！登上山巅青金石底座取回旧油灯吧！', 3400);
   }
 
   function showGenieWishDialog(): void {
@@ -1782,7 +2225,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     },
     {
       id: 'npc_merchant',
-      label: saffronFound && !spiceDelivered ? '归还【番红花香料匣】' : '与香料商贾法尔交谈',
+      get label() {
+        return saffronFound && !spiceDelivered ? '归还【番红花香料匣】' : '与香料商贾法尔交谈';
+      },
       pos: merchantNpc.position.clone(),
       radius: 4.0,
       mesh: merchantNpc,
@@ -1888,7 +2333,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     })),
     {
       id: 'prop_fountain',
-      label: fountainWished ? '欣赏集市喷泉' : '向集市喷泉许愿',
+      get label() {
+        return fountainWished ? '欣赏集市喷泉' : '向集市喷泉许愿';
+      },
       pos: new THREE.Vector3(0, 0.5, 0),
       radius: 5.5,
       mesh: fountainModel,
@@ -1925,9 +2372,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     },
     {
       id: 'prop_cave_lamp',
-      label: '拿起金币山巅的旧油灯',
+      label: '拿起并擦拭旧油灯',
       pos: new THREE.Vector3(83, 2.2, -16),
-      radius: 4.8,
+      radius: 5.2,
       mesh: lampCaveModel,
       enabled: () => !hasLamp && !caveChallengeActive,
       onTrigger: () => {
@@ -1938,9 +2385,12 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
         storyStage = Math.max(storyStage, 2);
         caveChallengeActive = true;
         caveActiveWish = null;
+        caveNeedWish = true;
         genie.position.set(87.5, 3.8, -16);
         genie.rotation.y = -Math.PI * 0.5;
         syncPlayerEquipment();
+        updateUI(0);
+        saveNow(true);
         ctx.audio.playRumble();
         ctx.audio.playVoice('magician_cave_trap');
         skyAtmo.spawnDust(66.5, 2.5, -16, 18, false);
@@ -1952,51 +2402,110 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       }
     },
     {
+      id: 'prop_cave_genie_wish',
+      label: '向狮窟灯神许愿选路',
+      pos: new THREE.Vector3(87.5, 2.0, -16),
+      radius: 6.5,
+      mesh: genie,
+      enabled: () => caveChallengeActive && !rubModeActive && caveActiveWish === null,
+      onTrigger: () => {
+        interactAnimTimer = 0.6;
+        showCaveWishModal();
+      }
+    },
+    {
       id: 'prop_cave_mirror_1',
-      label: mirror1Step % 8 === 2 ? '青铜古镜 #1（已对准古镜 #2）' : '转动青铜古镜 #1（校准光束）',
+      get label() {
+        return mirror1Step % 8 === 2 ? '青铜古镜 #1（✔ 已锁定对准古镜 #2）' : '转动青铜古镜 #1（校准光束）';
+      },
       pos: mirror1Obj.position.clone().setY(1.2),
-      radius: 4.0,
+      radius: 4.4,
       mesh: mirror1Obj,
       enabled: () => caveChallengeActive && caveActiveWish === 'light',
       onTrigger: () => {
         interactAnimTimer = 0.5;
+        if (mirror1Step % 8 === 2) {
+          ctx.audio.playMirrorLock();
+          ctx.ui.showSubtitle('✔ 古镜 #1 已锁定！顺着青绿光束前往东北侧第二面青铜古镜。', 3000);
+          return;
+        }
         mirror1Step = (mirror1Step + 1) % 8;
         syncCaveVisuals();
+        updateUI(0);
         if (mirror1Step === 2) {
           ctx.audio.playMirrorLock();
-          skyAtmo.spawnDust(79.5, 1.8, -11.5, 12, true);
-          ctx.ui.showSubtitle('✦ 古镜 #1 光束命中东北第二面铜镜！再去转动古镜 #2！', 3400);
+          skyAtmo.spawnDust(78.0, 1.8, -9.8, 12, true);
+          saveNow(true);
+          ctx.ui.showSubtitle('✦ 古镜 #1 光束锁定命中东北第二面铜镜！再去转动古镜 #2！', 3400);
         } else {
           ctx.audio.playChime(1.4);
-          ctx.ui.showSubtitle(`转动青铜古镜 #1（还差 ${(2 - mirror1Step + 8) % 8} 次指向目标）`, 2200);
+          ctx.ui.showSubtitle(`转动青铜古镜 #1（还差 ${(2 - mirror1Step + 8) % 8} 次锁定目标）`, 2200);
         }
       }
     },
     {
       id: 'prop_cave_mirror_2',
-      label: mirror2Step % 8 === 2 ? '青铜古镜 #2（已照亮月牙密室）' : '转动青铜古镜 #2（折射向石壁）',
+      get label() {
+        return mirror2Step % 8 === 2 ? '青铜古镜 #2（✔ 已锁定照亮密室）' : '转动青铜古镜 #2（折射向石壁）';
+      },
       pos: mirror2Obj.position.clone().setY(1.2),
-      radius: 4.0,
+      radius: 4.4,
       mesh: mirror2Obj,
       enabled: () => caveChallengeActive && caveActiveWish === 'light' && mirror1Step % 8 === 2,
       onTrigger: () => {
         interactAnimTimer = 0.5;
+        if (mirror2Step % 8 === 2) {
+          ctx.audio.playMirrorLock();
+          ctx.ui.showSubtitle('✔ 双镜已锁定！顺着星光石阶前往壁画与西侧金色暗门。', 3200);
+          return;
+        }
         mirror2Step = (mirror2Step + 1) % 8;
         syncCaveVisuals();
+        updateUI(0);
         if (mirror2Step === 2) {
           ctx.audio.playSummon();
           ctx.audio.playMirrorLock();
           skyAtmo.spawnDust(95.5, 2.4, -22.5, 22, true);
-          ctx.ui.showSubtitle('✦ 月牙符文被光束点燃！暗处浮现星光石阶，顺着石阶去看墙上的旧壁画并从侧门出去吧！', 4600);
+          saveNow(true);
+          ctx.ui.showSubtitle('✦ 月牙符文被光束点燃！顺着发光石阶去看壁画并从西侧金色暗门出去！', 4600);
         } else {
           ctx.audio.playChime(1.6);
-          ctx.ui.showSubtitle(`转动青铜古镜 #2（还差 ${(2 - mirror2Step + 8) % 8} 次射向东北月牙石壁）`, 2200);
+          ctx.ui.showSubtitle(`转动青铜古镜 #2（还差 ${(2 - mirror2Step + 8) % 8} 次锁定东北月牙石壁）`, 2200);
         }
       }
     },
     {
+      id: 'prop_cave_mural',
+      label: '细看壁画 · 自由灯神的秘密',
+      pos: new THREE.Vector3(85.5, 1.6, -26.5),
+      radius: 5.0,
+      mesh: muralPainting,
+      enabled: () => caveChallengeActive && caveActiveWish === 'light' && lightDoorOpen && !muralDiscovered,
+      onTrigger: () => {
+        if (muralDiscovered) return;
+        interactAnimTimer = 0.6;
+        muralDiscovered = true;
+        ctx.audio.playChime(2.6);
+        ctx.audio.playVoice('genie_light_mural');
+        updateUI(0);
+        saveNow(true);
+        ctx.ui.showSubtitle('✦ 你照亮了密室壁画！顺着壁画西侧发光地砖，穿过金色暗门走出狮窟！', 4600);
+      }
+    },
+    {
+      id: 'prop_cave_light_exit',
+      label: '穿过西侧月牙暗门离开狮窟',
+      pos: new THREE.Vector3(72, 1.8, -28.5),
+      radius: 4.5,
+      mesh: secretExitPortal,
+      enabled: () => caveChallengeActive && caveActiveWish === 'light' && lightDoorOpen,
+      onTrigger: () => completeCaveEscape('light')
+    },
+    {
       id: 'prop_rooftop_shrine',
-      label: genieActivated ? '向灯神许愿 / 重游狮窟分支' : '擦拭神灯 · 唤醒灯神',
+      get label() {
+        return genieActivated ? '向灯神许愿 / 重游狮窟分支' : '擦拭神灯 · 唤醒灯神';
+      },
       pos: new THREE.Vector3(-48, 3.8, -11),
       radius: 4.6,
       mesh: genieActivated ? genie : shrineTable,
@@ -2039,7 +2548,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     },
     {
       id: 'prop_palace_lamps_reveal',
-      label: palaceTruthRevealed ? '拾起星光映出的真神灯' : '凝聚星光辨认三盏真假神灯',
+      get label() {
+        return palaceTruthRevealed ? '拾起星光映出的真神灯' : '凝聚星光辨认三盏真假神灯';
+      },
       pos: new THREE.Vector3(0, 3.5, -67),
       radius: 4.2,
       mesh: palaceAltLamps[1],
@@ -2066,7 +2577,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     },
     {
       id: 'npc_magician_palace',
-      label: hasHerb ? '用【星夜安眠草】智取神灯' : '正面抢夺神灯',
+      get label() {
+        return hasHerb ? '用【星夜安眠草】智取神灯' : '正面抢夺神灯';
+      },
       pos: new THREE.Vector3(0, 2.8, -61),
       radius: 4.8,
       mesh: magician,
@@ -2165,6 +2678,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     sittingOnBench = false;
     caveChallengeActive = false;
     caveActiveWish = null;
+    caveNeedWish = false;
     aladdin.position.set(pin.x, (pin.y ?? getWorldGroundY(pin.x, pin.z)) + 0.15, pin.z);
     body.vx = body.vy = body.vz = 0;
     if (pinId === 'bazaar') {
@@ -2178,6 +2692,10 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       hasLamp = true;
       lampShrineModel.visible = true;
       storyStage = Math.max(storyStage, 2);
+      if (genieActivated) {
+        genie.position.set(-49, 3.8, -15);
+        genie.rotation.y = Math.PI * 0.3;
+      }
       aladdin.rotation.y = -Math.PI * 0.5;
     } else if (pinId === 'palace') {
       hasRing = true;
@@ -2188,11 +2706,15 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       genie.visible = true;
       genie.position.set(-49, 3.8, -15);
       storyStage = Math.max(storyStage, 3);
-      magician.position.set(0, 2.8, -61);
+      if (!magicianAsleep && storyStage < 5) {
+        magician.position.set(0, 2.8, -61);
+        magician.rotation.y = 0;
+      }
       aladdin.rotation.y = Math.PI;
     }
     alignBehindPlayerCamera();
     syncPlayerEquipment();
+    updateUI(0);
     ctx.ui.showSubtitle(`✦ 已快速传送至【${pin.label}】`, 2200);
   }
 
@@ -2200,20 +2722,14 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     sittingOnBench = false;
     caveChallengeActive = false;
     caveActiveWish = null;
+    caveNeedWish = false;
     if (id === 'ch1') {
       flying = false;
       skyAtmo.setMood('dusk');
       ctx.audio.startAmbient('warm');
       jumpToLandmark('bazaar');
     } else if (id === 'ch2') {
-      flying = false;
-      skyAtmo.setMood('dusk');
-      ctx.audio.startAmbient('mystic');
-      jumpToLandmark('cave');
-      aladdin.position.set(71, getWorldGroundY(71, -16) + 0.15, -16);
-      aladdin.rotation.y = Math.PI * 0.5;
-      alignBehindPlayerCamera();
-      ctx.ui.showSubtitle('✦ 进入奇迹狮窟秘宝内殿！登上金币山巅取回旧油灯吧！', 3400);
+      enterCaveTrial();
     } else if (id === 'ch3a') {
       flying = false;
       skyAtmo.setMood('night');
@@ -2235,6 +2751,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       carpetCruiseY = 12;
       alignBehindPlayerCamera();
       syncPlayerEquipment();
+      updateUI(0);
       ctx.ui.showSubtitle('✦ 魔毯已凌空！穿过闪烁的青蓝云霄光环吧！', 3200);
     } else if (id === 'ch4') {
       flying = false;
@@ -2257,6 +2774,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       aladdin.rotation.y = Math.PI;
       alignBehindPlayerCamera(0.24);
       syncPlayerEquipment();
+      updateUI(0);
     }
   }
 
@@ -2267,10 +2785,24 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     getGroundY: getWorldGroundY,
     customClamp: (pos, radius) => {
       if (pos.x > 65.5 && pos.y < 13) {
-        // When sealed door is closed during challenge, block normal walk exit except High Window (Wind) & Secret Door (Light)
+        // When sealed door is closed during challenge, block normal walk exit except High Window (Wind, after 2/2 rings) & Secret Door (Light)
         if (!caveChallengeActive && pos.x < 70.5 && Math.abs(pos.z + 16) < 4.2) return;
-        if (caveChallengeActive && caveActiveWish === 'wind' && pos.y >= 8.5 && Math.abs(pos.z + 16) < 4.8 && pos.x <= 68.5) return;
-        if (lightDoorOpen && pos.z <= -23.5) return;
+        const windExitReady =
+          caveChallengeActive &&
+          caveActiveWish === 'wind' &&
+          caveRings[0].cleared &&
+          caveRings[1].cleared &&
+          pos.y >= 8.2 &&
+          Math.abs(pos.z + 16) < 4.8;
+        if (windExitReady && pos.x <= 68.5) return;
+        if (lightDoorOpen && pos.z <= -23.5) {
+          pos.x = THREE.MathUtils.clamp(pos.x, 68.5, 98.5);
+          pos.z = Math.max(pos.z, -30.8);
+          if (pos.x >= 81.8 && pos.x <= 89.2 && pos.z < -27.3) {
+            pos.z = -27.3;
+          }
+          return;
+        }
 
         if (caveChallengeActive && pos.x < 67.8 + radius && Math.abs(pos.z + 16) < 5.0 && pos.y < 8.5) {
           pos.x = 67.8 + radius;
@@ -2326,14 +2858,46 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   let uiRefreshAccum = 0;
   let moveHoldTimer = 0;
   let lastElapsed = 0;
-  (window as unknown as { __aladdinTelemetry?: () => unknown }).__aladdinTelemetry = () => ({
-    camYaw: ctx.input.yaw,
-    camAspect: camera.aspect,
-    playerYaw: aladdin.rotation.y,
-    x: aladdin.position.x,
-    z: aladdin.position.z,
-    simTime: lastElapsed
-  });
+  (window as unknown as { __aladdinTelemetry?: () => unknown }).__aladdinTelemetry = () => {
+    const caveStep = getActiveCaveStepObjective();
+    const quests = buildQuests();
+    const activeQ = quests.find((q) => q.id === trackedQuestId) ?? quests[0];
+    const ox = caveStep ? caveStep.x : activeQ.targetX;
+    const oz = caveStep ? caveStep.z : activeQ.targetZ;
+    return {
+      camYaw: ctx.input.yaw,
+      camAspect: camera.aspect,
+      camPos: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      playerYaw: aladdin.rotation.y,
+      x: aladdin.position.x,
+      y: aladdin.position.y,
+      z: aladdin.position.z,
+      simTime: lastElapsed,
+      questTitle: caveStep ? caveStep.title : activeQ.title,
+      questDist: Math.round(Math.hypot(ox - aladdin.position.x, oz - aladdin.position.z)),
+      caveChallengeActive,
+      caveActiveWish,
+      caveNeedWish,
+      mirror1Step,
+      mirror2Step,
+      muralDiscovered,
+      caveRingsCleared: caveRings.map((r) => r.cleared),
+      caveWindDone,
+      caveLightDone,
+      caveRewardClaimed,
+      storyStage,
+      gold,
+      hasLamp,
+      hasCarpet,
+      flying,
+      rubModeActive,
+      questDesc: document.getElementById('hud-quest')?.textContent ?? '',
+      subtitle: document.getElementById('subtitle-text')?.textContent ?? '',
+      interactLabel: document.getElementById('interact-prompt')?.classList.contains('hidden')
+        ? ''
+        : (document.getElementById('interact-label')?.textContent ?? '')
+    };
+  };
 
   return {
     scene,
@@ -2359,6 +2923,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     },
     fastTravelTo: jumpToLandmark,
     jumpToChapterBeat,
+    enterCaveTrial,
     startCaveReplayCheckpoint,
     toggleCarpetFlight: () => {
       if (caveChallengeActive && caveActiveWish === 'light') {
@@ -2448,6 +3013,8 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
             ctx.ui.showRubOverlay(false);
             ctx.audio.playSummon();
             ctx.audio.playVoice('genie_awake');
+            updateUI(elapsed);
+            saveNow(true);
             if (caveChallengeActive) {
               showCaveWishModal();
             } else {
@@ -2517,37 +3084,76 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       }
 
       // Active Dual-Route Lion Cave Runtime Progress
+      if (windGateHintCooldown > 0) windGateHintCooldown = Math.max(0, windGateHintCooldown - dt);
       if (caveChallengeActive && caveActiveWish === 'wind') {
-        for (const r of caveRings) {
-          r.mesh.rotation.z = elapsed * 0.9;
-          if (!r.cleared && aladdin.position.distanceTo(r.pos) < 3.6) {
-            r.cleared = true;
-            r.mesh.visible = false;
+        if (!caveRings[0].cleared) {
+          caveRings[0].mesh.rotation.z = elapsed * 0.9;
+          if (aladdin.position.distanceTo(caveRings[0].pos) < 3.1) {
+            caveRings[0].cleared = true;
+            windSafePos.set(76.0, 7.2, -10.5);
+            windSafeYaw = Math.atan2(71.5 - 76.0, -19.5 - -10.5);
+            syncCaveVisuals();
+            updateUI(elapsed);
+            saveNow(true);
             ctx.audio.playChime(3.2);
-            skyAtmo.spawnDust(r.pos.x, r.pos.y, r.pos.z, 14, true);
-            ctx.ui.showSubtitle('✦ 穿过洞内上升气流光环！继续飞向高处的狮首眼眶！', 2400);
+            skyAtmo.spawnDust(caveRings[0].pos.x, caveRings[0].pos.y, caveRings[0].pos.z, 16, true);
+            ctx.ui.showSubtitle('✦ 已穿过第 1/2 道气流光环！继续飞向西北高空的第 2 道光环！', 3000);
+          }
+        } else if (!caveRings[1].cleared) {
+          caveRings[1].mesh.rotation.z = elapsed * 1.1;
+          if (aladdin.position.distanceTo(caveRings[1].pos) < 3.1) {
+            caveRings[1].cleared = true;
+            windSafePos.set(71.5, 10.2, -19.5);
+            windSafeYaw = Math.atan2(66.2 - 71.5, -16 - -19.5);
+            syncCaveVisuals();
+            updateUI(elapsed);
+            saveNow(true);
+            ctx.audio.playSummon();
+            skyAtmo.spawnDust(caveRings[1].pos.x, caveRings[1].pos.y, caveRings[1].pos.z, 18, true);
+            ctx.ui.showSubtitle('✦ 已穿过全部 2/2 道光环！狮首高窗风幕已开，飞出洞窟吧！', 3400);
           }
         }
+
+        // Gentle updraft lift assist at center rising column
+        if (Math.hypot(aladdin.position.x - 80.5, aladdin.position.z + 15) < 4.0 && carpetCruiseY < 7.2) {
+          carpetCruiseY += dt * 3.2;
+        }
+
         if (flying && aladdin.position.distanceTo(windChimeProp.position) < 4.5 && !windChimePlayed) {
           windChimePlayed = true;
           ctx.audio.playWindChime();
         }
-        // Friendly safety stone ledge recovery if player dips low before exiting
-        if (aladdin.position.x > 68 && aladdin.position.y < 2.2) {
-          aladdin.position.set(79, 4.9, -12.5);
-          carpetCruiseY = 4.9;
-          skyAtmo.spawnDust(79, 4.9, -12.5, 10, true);
-          ctx.ui.showSubtitle('上升气流将你稳稳托回安全石台！依次穿环飞出狮首眼眶吧。', 2600);
+        // Friendly nearest safe-point recovery if player dips low before exiting
+        if (aladdin.position.x > 67.2 && aladdin.position.y < 2.2) {
+          aladdin.position.copy(windSafePos);
+          carpetCruiseY = windSafePos.y;
+          aladdin.rotation.y = windSafeYaw;
+          body.vx = body.vz = 0;
+          alignBehindPlayerCamera();
+          skyAtmo.spawnDust(windSafePos.x, windSafePos.y, windSafePos.z, 12, true);
+          ctx.ui.showSubtitle('✦ 上升气流将你稳稳托回最近安全点，继续飞向下一目标吧！', 2800);
         }
-        if (aladdin.position.x <= 67.6 && aladdin.position.y >= 8.5 && Math.abs(aladdin.position.z + 16) < 4.8) {
-          completeCaveEscape('wind');
+        if (aladdin.position.x <= 67.8 && aladdin.position.y >= 8.2 && Math.abs(aladdin.position.z + 16) < 4.8) {
+          if (caveRings[0].cleared && caveRings[1].cleared) {
+            completeCaveEscape('wind');
+          } else {
+            aladdin.position.x = 68.8;
+            const doneCount = (caveRings[0].cleared ? 1 : 0) + (caveRings[1].cleared ? 1 : 0);
+            if (windGateHintCooldown <= 0) {
+              windGateHintCooldown = 2.5;
+              ctx.audio.playChime(1.0);
+              ctx.ui.showSubtitle(`✦ 狮首高窗风幕尚未开启，请先依次穿过 2 道气流光环（当前 ${doneCount}/2）！`, 3000);
+            }
+          }
         }
       } else if (caveChallengeActive && caveActiveWish === 'light' && lightDoorOpen) {
-        if (!muralDiscovered && Math.hypot(aladdin.position.x - 85.5, aladdin.position.z + 26.5) < 4.8) {
+        if (!muralDiscovered && Math.hypot(aladdin.position.x - 85.5, aladdin.position.z + 26.5) < 5.0) {
           muralDiscovered = true;
           ctx.audio.playChime(2.6);
           ctx.audio.playVoice('genie_light_mural');
-          ctx.ui.showSubtitle('✦ 你照亮了密室壁画！未戴金镯前的灯神手里竟然也握着同样的沙漠风铃！', 4600);
+          updateUI(elapsed);
+          saveNow(true);
+          ctx.ui.showSubtitle('✦ 你照亮了密室壁画！顺着壁画西侧发光地砖，穿过金色暗门走出狮窟！', 4600);
         }
         if (Math.hypot(aladdin.position.x - 72, aladdin.position.z + 28.5) < 3.6) {
           completeCaveEscape('light');
@@ -2703,19 +3309,20 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       for (const t of interactTargets) {
         if (!t.enabled()) continue;
         const d = aladdin.position.distanceTo(t.pos);
-        if (d < t.radius && d < bestDist) {
-          bestDist = d;
+        const effDist = caveChallengeActive && t.id.startsWith('prop_chest_') ? d + 3.5 : d;
+        if (d < t.radius && effDist < bestDist) {
+          bestDist = effDist;
           nearest = t;
         }
       }
-
-      ctx.ui.setInteractPrompt(nearest ? nearest.label : null);
 
       if (nearest && ctx.input.consumeInteract()) {
         nearest.onTrigger();
       } else {
         ctx.input.consumeInteract();
       }
+
+      ctx.ui.setInteractPrompt(nearest && nearest.enabled() ? nearest.label : null);
 
       // Check direct 3D screen tap on interactive landmarks/NPCs
       const tap = ctx.input.consumeTap();
@@ -2795,6 +3402,45 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
         Math.max(camGround + 0.75, aladdin.position.y + vert),
         camZ
       );
+
+      // Inside Lion Cave: prevent camera from clipping outside dome walls or being occluded by gold mound / lamp pedestal
+      if (aladdin.position.x > 64 && aladdin.position.y < 14) {
+        const focusX = aladdin.position.x;
+        const focusY = aladdin.position.y + 1.35;
+        const focusZ = aladdin.position.z;
+        let hitT = 1.0;
+        for (let s = 1; s <= 6; s++) {
+          const t = s / 6;
+          const px = focusX + (camDesired.x - focusX) * t;
+          const py = focusY + (camDesired.y - focusY) * t;
+          const pz = focusZ + (camDesired.z - focusZ) * t;
+          const moundDist =
+            ((px - 83) / 4.3) ** 2 + ((Math.max(0, py - 0.35)) / 1.55) ** 2 + ((pz + 16) / 4.0) ** 2;
+          const pedHit = Math.hypot(px - 83, pz + 16) < 1.75 && py < 3.1;
+          if ((moundDist < 1 && py < 1.6) || pedHit) {
+            hitT = Math.min(hitT, t);
+            break;
+          }
+        }
+        if (hitT < 1.0) {
+          const scale = Math.max(0.58, hitT * 0.85);
+          camDesired.x = focusX + (camDesired.x - focusX) * scale;
+          camDesired.z = focusZ + (camDesired.z - focusZ) * scale;
+          camDesired.y = Math.max(camDesired.y + 1.05, focusY + 1.65);
+        }
+        const dxC = (camDesired.x - 82) / 18.2;
+        const dzC = (camDesired.z + 16) / 12.2;
+        const dDome = Math.hypot(dxC, dzC);
+        if (dDome > 1) {
+          camDesired.x = 82 + (dxC / dDome) * 18.2;
+          camDesired.z = -16 + (dzC / dDome) * 12.2;
+        }
+        if (aladdin.position.x > 75 && camDesired.z < -26.8) {
+          camDesired.z = -26.8;
+        }
+        camDesired.y = Math.min(camDesired.y, 15.2);
+      }
+
       camera.position.lerp(camDesired, Math.min(1, dt * 8.5));
       camera.lookAt(aladdin.position.x, aladdin.position.y + 1.25, aladdin.position.z);
 
