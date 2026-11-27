@@ -1,0 +1,7 @@
+node_modules/
+dist/
+raw_backups/
+raw_2d/
+assets_for_tripo/
+.DS_Store
+*.log

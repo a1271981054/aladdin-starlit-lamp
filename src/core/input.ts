@@ -1,0 +1,246 @@
+export type SpeedMode = 'idle' | 'walk' | 'jog' | 'sprint';
+
+export class InputController {
+  private keys = new Set<string>();
+  private interactQueued = false;
+  private jumpQueued = false;
+  private sprintActive = false;
+  private touchSprint = false;
+  private walkHeld = false;
+  private cameraPointerId: number | null = null;
+  private downX = 0;
+  private downY = 0;
+  private downTime = 0;
+  private lastX = 0;
+  private lastY = 0;
+  private joyX = 0;
+  private joyZ = 0;
+  private tapQueued: { clientX: number; clientY: number } | null = null;
+  private dragMoved = false;
+
+  public yaw = 0;
+  public pitch = 0.28;
+  public manualOrbit = false;
+  public rubDelta = 0;
+  public rubActive = false;
+  public descendHeld = false;
+  public ascendHeld = false;
+
+  private readonly onKeyDownBound: (e: KeyboardEvent) => void;
+  private readonly onKeyUpBound: (e: KeyboardEvent) => void;
+  private readonly onPointerDownBound: (e: PointerEvent) => void;
+  private readonly onPointerMoveBound: (e: PointerEvent) => void;
+  private readonly onPointerUpBound: (e: PointerEvent) => void;
+
+  constructor(private readonly domElement: HTMLElement) {
+    this.onKeyDownBound = (e) => {
+      const code = e.code;
+      this.keys.add(code);
+      if (code === 'KeyE' && !e.repeat) {
+        this.interactQueued = true;
+      }
+      if (code === 'Space') {
+        if (!e.repeat) this.jumpQueued = true;
+        this.ascendHeld = true;
+      }
+      if (code === 'ShiftLeft' || code === 'ShiftRight') {
+        this.sprintActive = true;
+      }
+      if (code === 'AltLeft' || code === 'AltRight') {
+        this.walkHeld = true;
+      }
+      if (code === 'KeyC' || code === 'ControlLeft') {
+        this.descendHeld = true;
+      }
+    };
+    this.onKeyUpBound = (e) => {
+      const code = e.code;
+      this.keys.delete(code);
+      if (code === 'Space') this.ascendHeld = false;
+      if (code === 'ShiftLeft' || code === 'ShiftRight') this.sprintActive = false;
+      if (code === 'AltLeft' || code === 'AltRight') this.walkHeld = false;
+      if (code === 'KeyC' || code === 'ControlLeft') this.descendHeld = false;
+    };
+    this.onPointerDownBound = (e) => {
+      if (this.rubActive) {
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        return;
+      }
+      if (e.target !== this.domElement) return;
+      if (this.cameraPointerId === null) {
+        this.cameraPointerId = e.pointerId;
+        this.downX = e.clientX;
+        this.downY = e.clientY;
+        this.downTime = performance.now();
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        this.dragMoved = false;
+      }
+    };
+    this.onPointerMoveBound = (e) => {
+      if (this.rubActive) {
+        const dx = e.clientX - this.lastX;
+        const dy = e.clientY - this.lastY;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        if (Math.abs(dx) + Math.abs(dy) < 220) {
+          this.rubDelta += Math.abs(dx) + Math.abs(dy) * 0.35;
+        }
+        return;
+      }
+      if (this.cameraPointerId === e.pointerId) {
+        const dx = e.clientX - this.lastX;
+        const dy = e.clientY - this.lastY;
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > 5) {
+          this.dragMoved = true;
+          this.manualOrbit = true;
+        }
+        this.yaw -= dx * 0.0058;
+        this.pitch = Math.max(-0.22, Math.min(0.88, this.pitch + dy * 0.0048));
+      }
+    };
+    this.onPointerUpBound = (e) => {
+      if (this.cameraPointerId === e.pointerId) {
+        const moveDist = Math.hypot(e.clientX - this.downX, e.clientY - this.downY);
+        const dt = performance.now() - this.downTime;
+        if (!this.rubActive && moveDist < 10 && dt < 320 && e.target === this.domElement) {
+          this.tapQueued = { clientX: e.clientX, clientY: e.clientY };
+        }
+        this.cameraPointerId = null;
+      }
+    };
+
+    window.addEventListener('keydown', this.onKeyDownBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
+    domElement.addEventListener('pointerdown', this.onPointerDownBound);
+    window.addEventListener('pointermove', this.onPointerMoveBound);
+    window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerUpBound);
+  }
+
+  public setJoystickVector(x: number, z: number): void {
+    this.joyX = Math.max(-1, Math.min(1, x));
+    this.joyZ = Math.max(-1, Math.min(1, z));
+  }
+
+  public setTouchSprint(active: boolean): void {
+    this.touchSprint = active;
+  }
+
+  public toggleTouchSprint(): boolean {
+    this.touchSprint = !this.touchSprint;
+    return this.touchSprint;
+  }
+
+  public isTouchSprint(): boolean {
+    return this.touchSprint;
+  }
+
+  public getMoveVector(): { x: number; z: number } {
+    let x = this.joyX;
+    let z = this.joyZ;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) z -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) z += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) x -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) x += 1;
+    const len = Math.hypot(x, z);
+    if (len > 1) {
+      x /= len;
+      z /= len;
+    }
+    return { x, z };
+  }
+
+  public isSprinting(): boolean {
+    return this.sprintActive || this.touchSprint;
+  }
+
+  public isSlowWalk(): boolean {
+    return this.walkHeld;
+  }
+
+  public getDesiredSpeedMode(): { mode: SpeedMode; move: { x: number; z: number }; mag: number } {
+    const move = this.getMoveVector();
+    const mag = Math.hypot(move.x, move.z);
+    if (mag <= 0.02) {
+      return { mode: 'idle', move, mag };
+    }
+    if (this.isSprinting()) {
+      return { mode: 'sprint', move, mag };
+    }
+    const joyMag = Math.hypot(this.joyX, this.joyZ);
+    const keyMoving =
+      this.keys.has('KeyW') ||
+      this.keys.has('ArrowUp') ||
+      this.keys.has('KeyS') ||
+      this.keys.has('ArrowDown') ||
+      this.keys.has('KeyA') ||
+      this.keys.has('ArrowLeft') ||
+      this.keys.has('KeyD') ||
+      this.keys.has('ArrowRight');
+    if (this.walkHeld || (!keyMoving && joyMag > 0.02 && joyMag < 0.52)) {
+      return { mode: 'walk', move, mag };
+    }
+    return { mode: 'jog', move, mag };
+  }
+
+  public consumeInteract(): boolean {
+    if (!this.interactQueued) return false;
+    this.interactQueued = false;
+    return true;
+  }
+
+  public queueInteract(): void {
+    this.interactQueued = true;
+  }
+
+  public consumeJump(): boolean {
+    if (!this.jumpQueued) return false;
+    this.jumpQueued = false;
+    return true;
+  }
+
+  public queueJump(): void {
+    this.jumpQueued = true;
+  }
+
+  public consumeTap(): { clientX: number; clientY: number } | null {
+    const t = this.tapQueued;
+    this.tapQueued = null;
+    return t;
+  }
+
+  public consumeRubDelta(): number {
+    const val = this.rubDelta;
+    this.rubDelta = 0;
+    return val;
+  }
+
+  public isCameraDragging(): boolean {
+    return this.cameraPointerId !== null && this.dragMoved;
+  }
+
+  public resetCamera(yaw = 0, pitch = 0.28): void {
+    this.yaw = yaw;
+    this.pitch = pitch;
+    this.manualOrbit = false;
+    this.dragMoved = false;
+    this.interactQueued = false;
+    this.jumpQueued = false;
+    this.tapQueued = null;
+    this.rubDelta = 0;
+    this.cameraPointerId = null;
+  }
+
+  public dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
+    this.domElement.removeEventListener('pointerdown', this.onPointerDownBound);
+    window.removeEventListener('pointermove', this.onPointerMoveBound);
+    window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerUpBound);
+  }
+}

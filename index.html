@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <link rel="icon" href="data:," />
+    <title>阿拉丁：星夜神灯 · 开放世界</title>
+    <meta
+      name="description"
+      content="在 240m×240m 沙漠绿洲与自动流转的廿四时天光之间，乘魔毯翱翔阿格拉巴！支持手机端与桌面端即点即玩。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="阿拉丁：星夜神灯 · 3D 开放世界" />
+    <meta
+      property="og:description"
+      content="探索阿格拉巴集市、奇迹狮窟双线解密、白玉王宫与星夜魔毯飞行，手机浏览器即开即玩。"
+    />
+    <meta property="og:image" content="./ui/title_key_art.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <style>
+      @font-face {
+        font-family: 'Cinzel';
+        font-style: normal;
+        font-weight: 700;
+        font-display: swap;
+        src: url('./fonts/Cinzel-Bold.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'ZCOOL XiaoWei';
+        font-style: normal;
+        font-weight: 400;
+        font-display: swap;
+        src: url('./fonts/ZCOOLXiaoWei-Regular.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'Noto Serif SC';
+        font-style: normal;
+        font-weight: 500;
+        font-display: swap;
+        src: url('./fonts/NotoSerifSC-Medium.woff2') format('woff2');
+      }
+      @font-face {
+        font-family: 'Noto Serif SC';
+        font-style: normal;
+        font-weight: 700;
+        font-display: swap;
+        src: url('./fonts/NotoSerifSC-Bold.woff2') format('woff2');
+      }
+      .title-backdrop {
+        background-image: url('./ui/title_key_art.jpg');
+      }
+      .plate-start {
+        background-image: url('./ui/btn_start_plate.png');
+      }
+      .plate-continue {
+        background-image: url('./ui/btn_continue_plate.png');
+      }
+      .hud-quest-card {
+        background-image: url('./ui/quest_ribbon_wide.png');
+      }
+      .subtitle-bar {
+        background-image: url('./ui/dialogue_frame.png');
+      }
+    </style>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- 1. Illustrated Key-Art Title Screen (Unboxed, Image-First) -->
+      <section id="title-screen" class="overlay title-screen">
+        <div class="title-backdrop"></div>
+        <div class="title-vignette"></div>
+        <div class="title-content">
+          <header class="title-hero-head">
+            <p class="title-eyebrow">ONE THOUSAND AND ONE NIGHTS · 3D OPEN WORLD</p>
+            <img src="./ui/title_logo.png" class="title-logo-img" alt="阿拉丁 · 星夜神灯" draggable="false" />
+          </header>
+
+          <div class="title-bottom-dock">
+            <div class="title-actions">
+              <button id="btn-continue-save" class="plate-btn plate-continue hidden" type="button">
+                <span>✦ 继续上次存档</span>
+              </button>
+              <button id="btn-start-game" class="plate-btn plate-start" type="button">
+                <span>✦ 开启千夜之旅</span>
+              </button>
+              <button id="btn-quick-cave" class="plate-btn plate-continue" type="button">
+                <span>✦ 试玩奇迹狮窟双线</span>
+              </button>
+              <button id="btn-title-share" class="title-share-btn" type="button" title="复制链接分享给好友">
+                <span>🔗 分享给好友</span>
+              </button>
+            </div>
+
+            <div class="chapter-picker">
+              <span class="picker-label">✦ 空降剧情画境地标 ✦</span>
+              <div class="picker-pills">
+                <button class="landmark-orb-btn" data-chapter="ch1" type="button">
+                  <span class="orb-thumb" style="background-image: url('./scenes/scene_ch1_dusk_bazaar.jpg')"></span>
+                  <span class="orb-label">集市喷泉</span>
+                </button>
+                <button class="landmark-orb-btn" data-chapter="ch2" type="button">
+                  <span class="orb-thumb" style="background-image: url('./scenes/scene_ch2_treasure_cave.jpg')"></span>
+                  <span class="orb-label">奇迹狮窟</span>
+                </button>
+                <button class="landmark-orb-btn" data-chapter="ch3a" type="button">
+                  <span class="orb-thumb" style="background-image: url('./scenes/scene_ch3_rooftop_genie.jpg')"></span>
+                  <span class="orb-label">月光露台</span>
+                </button>
+                <button class="landmark-orb-btn" data-chapter="ch3b" type="button">
+                  <span class="orb-thumb" style="background-image: url('./scenes/scene_ch3_magic_carpet_sky.jpg')"></span>
+                  <span class="orb-label">魔毯云海</span>
+                </button>
+                <button class="landmark-orb-btn" data-chapter="ch4" type="button">
+                  <span class="orb-thumb" style="background-image: url('./scenes/scene_ch4b_cliff_palace_heist.jpg')"></span>
+                  <span class="orb-label">白玉王宫</span>
+                </button>
+                <button class="landmark-orb-btn" data-chapter="ch5" type="button">
+                  <span class="orb-thumb" style="background-image: url('./scenes/scene_ch5_dawn_finale.jpg')"></span>
+                  <span class="orb-label">破晓露台</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Full-Bleed Storybook Loading Transition (Unboxed, Lamp Progress Rail) -->
+      <section id="loading-screen" class="overlay loading-screen hidden">
+        <div id="loading-bg" class="loading-bg"></div>
+        <div class="loading-vignette"></div>
+        <div class="loading-stage">
+          <div id="loading-chapter-tag" class="loading-tag">开放世界 · 阿格拉巴</div>
+          <h2 id="loading-title" class="loading-title">千夜城邦全境构建中</h2>
+          <p id="loading-quote" class="loading-quote">“云海流光与星夜正缓缓苏醒。”</p>
+          <div class="loading-rail">
+            <div class="loading-bar-wrap">
+              <div id="loading-bar" class="loading-bar"></div>
+            </div>
+            <img id="loading-lamp-thumb" src="./ui/icon_lamp.png" class="loading-lamp-thumb" alt="" draggable="false" />
+          </div>
+          <div id="loading-percent" class="loading-percent">正在雕琢光影与地貌 · 0%</div>
+        </div>
+      </section>
+
+      <!-- 3. Commercial Ornate Arabian HUD -->
+      <div id="hud" class="hud hidden">
+        <div class="hud-top-bar">
+          <!-- Top-Left: Heading-Up Rotating Minimap + Ornate Quest Plaque -->
+          <div class="hud-top-left-row">
+            <button id="minimap-wrap" class="minimap-wrap" type="button" title="打开世界地图">
+              <canvas id="minimap-canvas" width="224" height="224"></canvas>
+              <img src="./ui/minimap_frame.png" alt="" class="minimap-frame-img" draggable="false" />
+              <span class="minimap-badge">地图</span>
+            </button>
+
+            <button id="hud-quest-card" class="hud-quest-card" type="button" title="打开冒险任务看板">
+              <div class="quest-card-top">
+                <span id="hud-chapter" class="hud-chapter">✦ 主线追踪</span>
+                <span id="hud-subhint" class="hud-dist-pill">距离 0m</span>
+              </div>
+              <div id="hud-quest" class="hud-quest">前往集市东口拜访神秘“叔叔”</div>
+            </button>
+          </div>
+
+          <!-- Top-Right: Aligned Ornate Utility Bar + Inventory Strip -->
+          <div class="hud-top-right-col">
+            <div class="hud-top-right">
+              <button id="btn-clock" class="hud-ornate-pill" type="button" title="实时昼夜流转（点击可快进时间）">🌅 17:24 · 黄昏</button>
+              <button id="btn-quests" class="hud-sprite-btn" type="button" title="冒险任务看板">
+                <img src="./ui/btn_quests.png" alt="任务" draggable="false" />
+              </button>
+              <button id="btn-map" class="hud-sprite-btn" type="button" title="世界地图">
+                <img src="./ui/btn_map.png" alt="地图" draggable="false" />
+              </button>
+              <div id="chapter-dropdown" class="custom-dropdown">
+                <button id="chapter-dropdown-btn" class="hud-dropdown-btn" type="button" aria-expanded="false">
+                  <span class="dd-gem">✦</span>
+                  <span id="chapter-dropdown-label">集市喷泉</span>
+                  <span class="dd-caret">▾</span>
+                </button>
+                <div id="chapter-dropdown-menu" class="hud-dropdown-menu hidden" role="menu">
+                  <button class="dd-item active" type="button" data-chapter="ch1">集市喷泉</button>
+                  <button class="dd-item" type="button" data-chapter="ch2">奇迹狮窟</button>
+                  <button class="dd-item" type="button" data-chapter="ch3a">月光露台</button>
+                  <button class="dd-item" type="button" data-chapter="ch3b">魔毯云海</button>
+                  <button class="dd-item" type="button" data-chapter="ch4">白玉王宫</button>
+                  <button class="dd-item" type="button" data-chapter="ch5">破晓露台</button>
+                </div>
+              </div>
+              <button id="btn-share" class="hud-ornate-pill" type="button" title="分享游戏链接给好友">🔗</button>
+              <button id="btn-save" class="hud-ornate-pill" type="button" title="立即保存进度">💾</button>
+              <button id="btn-audio" class="hud-ornate-pill" type="button" title="声音开关">🔊</button>
+              <button id="btn-home" class="hud-ornate-pill" type="button" title="返回封面">⌂</button>
+            </div>
+
+            <div class="hud-inventory">
+              <div class="inv-chip" title="冒险等级">
+                <span id="inv-level">Lv.1</span>
+              </div>
+              <div class="inv-chip" title="阿拉伯金币">
+                <span class="coin-dot"></span>
+                <span id="inv-gold">0</span>
+              </div>
+              <div class="inv-chip" title="星辉碎片">
+                <img src="./ui/icon_star.png" alt="" class="inv-icon" />
+                <span id="inv-shards">0/12</span>
+              </div>
+              <div class="inv-chip" title="云霄光环">
+                <span class="inv-ring-dot"></span>
+                <span id="inv-rings">0/6</span>
+              </div>
+              <div id="chip-lamp" class="inv-chip locked" title="古老神灯">
+                <img src="./ui/icon_lamp.png" alt="" class="inv-icon" />
+              </div>
+              <div id="chip-ring" class="inv-chip locked" title="守护魔戒">
+                <img src="./ui/icon_ring.png" alt="" class="inv-icon" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Context Action Pill (Pure Label — Zero Keyboard Keys!) -->
+        <button id="interact-prompt" class="interact-prompt hidden" type="button">
+          <span id="interact-label">交互</span>
+        </button>
+
+        <!-- Ornate AI Dialogue Subtitle Frame -->
+        <div id="subtitle-bar" class="subtitle-bar hidden">
+          <span id="subtitle-text"></span>
+        </div>
+
+        <!-- Bottom-Left: Bespoke AI Transparent Joystick Ring + Sapphire Knob -->
+        <div id="touch-joystick" class="touch-joystick" aria-label="虚拟移动摇杆">
+          <div class="joy-base">
+            <img src="./ui/joy_ring.png" alt="" class="joy-ring-img" draggable="false" />
+            <img id="joy-knob" src="./ui/joy_knob.png" alt="" class="joy-knob" draggable="false" />
+          </div>
+        </div>
+
+        <!-- Zelda Emerald Stamina Wheel -->
+        <div id="stamina-wheel" class="stamina-wheel full" aria-label="体力环">
+          <svg viewBox="0 0 38 38" class="stamina-svg">
+            <circle cx="19" cy="19" r="15" class="stamina-track" />
+            <circle id="stamina-arc" cx="19" cy="19" r="15" class="stamina-arc" />
+          </svg>
+        </div>
+
+        <!-- Bottom-Right: Asymmetric Thumb-Arc Action Medallions (Hero Primary -> Auxiliary Hierarchy) -->
+        <div id="touch-actions" class="touch-actions">
+          <button id="btn-touch-carpet" class="sprite-action-btn action-skill" type="button" aria-label="飞毯">
+            <span class="btn-icon-box"><img src="./ui/btn_carpet.png" alt="飞毯" draggable="false" /></span>
+            <span class="action-tag">飞毯</span>
+          </button>
+          <button id="btn-touch-sprint" class="sprite-action-btn action-aux" type="button" aria-label="疾跑">
+            <span class="btn-icon-box"><img src="./ui/btn_sprint.png" alt="疾跑" draggable="false" /></span>
+            <span class="action-tag">疾跑</span>
+          </button>
+          <button id="btn-touch-jump" class="sprite-action-btn action-secondary" type="button" aria-label="跳跃">
+            <span class="btn-icon-box"><img src="./ui/btn_jump.png" alt="跳跃" draggable="false" /></span>
+            <span class="action-tag">跳跃</span>
+          </button>
+          <button id="btn-touch-interact" class="sprite-action-btn action-primary interact-main" type="button" aria-label="互动">
+            <span class="btn-icon-box"><img src="./ui/btn_interact.png" alt="互动" draggable="false" /></span>
+            <span class="action-tag">互动</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 4. Quest & Activity Board Modal -->
+      <div id="quest-board-modal" class="modal-overlay hidden">
+        <div class="modal-card quest-board-card">
+          <div class="map-modal-header">
+            <div>
+              <p class="modal-eyebrow">✦ 阿格拉巴冒险手札 · 活动看板</p>
+              <h2 class="modal-title">主线篇章与支线奇遇</h2>
+            </div>
+            <div class="qb-header-actions">
+              <button id="btn-qb-save" class="hud-ornate-pill" type="button">💾 保存进度</button>
+              <button id="btn-close-qb" class="hud-ornate-pill" type="button">✕ 关闭</button>
+            </div>
+          </div>
+          <div id="qb-stats" class="qb-stats"></div>
+          <div class="qb-tabs">
+            <button id="tab-qb-main" class="qb-tab active" type="button">主线任务</button>
+            <button id="tab-qb-side" class="qb-tab" type="button">支线与探索</button>
+          </div>
+          <div id="qb-list" class="qb-list"></div>
+        </div>
+      </div>
+
+      <!-- 5. World Map & Fast Travel Modal -->
+      <div id="map-modal" class="modal-overlay hidden">
+        <div class="modal-card map-modal-card">
+          <div class="map-modal-header">
+            <div>
+              <p class="modal-eyebrow">✦ 阿格拉巴 240m × 240m 无缝全境</p>
+              <h2 class="modal-title">世界地图与快速传送</h2>
+            </div>
+            <button id="btn-close-map" class="hud-ornate-pill" type="button">✕ 关闭</button>
+          </div>
+          <div class="map-modal-body">
+            <div class="fullmap-wrap">
+              <canvas id="fullmap-canvas" width="960" height="540"></canvas>
+            </div>
+            <div class="fast-travel-list" id="fast-travel-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 6. Rub Lamp Ceremony Overlay -->
+      <div id="rub-overlay" class="modal-overlay hidden">
+        <div class="rub-panel">
+          <div class="rub-badge">✦ 神灯仪式</div>
+          <h3>用手指在屏幕上方左右来回擦拭神灯</h3>
+          <p class="rub-desc">拂去千年铜锈，唤醒沉睡在星夜中的灯神</p>
+          <div id="rub-zone" class="rub-zone">
+            <div class="rub-sparkles">✦ ⇄ ✦</div>
+            <div class="rub-progress-track">
+              <div id="rub-progress-fill" class="rub-progress-fill"></div>
+            </div>
+            <div id="rub-percent-text" class="rub-percent-text">0%</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7. Wish Cards Modal -->
+      <div id="wish-modal" class="modal-overlay hidden">
+        <div class="modal-card">
+          <p class="modal-eyebrow">✦ 星夜灯神已苏醒</p>
+          <h2 class="modal-title">“主人，你想要什么礼物？”</h2>
+          <div id="wish-cards-grid" class="wish-grid"></div>
+        </div>
+      </div>
+
+      <!-- 8. Story Interlude Modal -->
+      <div id="story-modal" class="modal-overlay hidden">
+        <div class="story-card">
+          <img id="story-img" src="./scenes/scene_ch4a_sunset_palace.jpg" alt="剧情插画" />
+          <div class="story-body">
+            <p class="modal-eyebrow">✦ 新灯换旧灯</p>
+            <h2 id="story-title">夕阳下的骗局</h2>
+            <p id="story-text">魔法师企图偷走神灯，但阿格拉巴的夜空依然闪耀！</p>
+            <button id="btn-story-continue" class="btn-primary">继续探索 →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 8b. Dual-Route Lion Cave Postcard & Replay Modal -->
+      <div id="cave-postcard-modal" class="modal-overlay hidden">
+        <div class="modal-card cave-postcard-card">
+          <p class="modal-eyebrow">✦ 奇迹狮窟 · 旅途明信片</p>
+          <h2 id="cave-pc-title" class="modal-title">你成功逃出了奇迹狮窟！</h2>
+          <p id="cave-pc-sub" class="finale-desc"></p>
+          <div id="cave-resonance-badge" class="cave-resonance-badge hidden">
+            ✦ 双线共鸣解锁：十年前自由的灯神，手中也曾握着那串沙漠风铃！
+          </div>
+          <div id="cave-postcard-grid" class="postcard-dual-grid"></div>
+          <div class="finale-actions">
+            <button id="btn-cave-retry-wish" class="btn-primary btn-continue" type="button">✦ 再许一个愿</button>
+            <button id="btn-cave-continue" class="btn-primary" type="button">✦ 前往月光露台</button>
+            <button id="btn-cave-export" class="btn-secondary" type="button">📷 珍藏明信片</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 9. Finale Wish & Postcard Modal -->
+      <div id="finale-modal" class="modal-overlay hidden">
+        <div class="modal-card finale-card">
+          <p class="modal-eyebrow">✦ 终章 · 云海破晓</p>
+          <h2 id="finale-title" class="modal-title">许下最后一个愿望</h2>
+          <p id="finale-desc" class="finale-desc">
+            晨曦洒满重生后的白玉王宫与星海，灯神腕间的金色枷锁在微光中闪烁。
+          </p>
+          <div id="finale-choices" class="wish-grid two-col"></div>
+          <div id="finale-actions" class="finale-actions hidden">
+            <button id="btn-save-postcard" class="btn-primary">✦ 生成并保存纪念明信片</button>
+            <button id="btn-replay" class="btn-secondary">继续自由漫游</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
