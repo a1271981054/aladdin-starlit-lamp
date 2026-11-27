@@ -1,0 +1,16 @@
+{
+  "name": "阿拉丁：星夜神灯 · 开放世界",
+  "short_name": "星夜神灯",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#080d1e",
+  "theme_color": "#080d1e",
+  "icons": [
+    {
+      "src": "./ui/icon_lamp.png",
+      "sizes": "256x256",
+      "type": "image/png"
+    }
+  ]
+}

@@ -7,6 +7,11 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <link rel="icon" href="data:," />
+    <link rel="manifest" href="./manifest.json" />
+    <meta name="theme-color" content="#080d1e" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>阿拉丁：星夜神灯 · 开放世界</title>
     <meta
       name="description"
@@ -91,6 +96,15 @@
               </button>
               <button id="btn-quick-cave" class="plate-btn plate-continue" type="button">
                 <span>✦ 试玩奇迹狮窟双线</span>
+              </button>
+            </div>
+
+            <div class="title-util-row">
+              <button id="btn-title-landscape" class="title-share-btn" type="button" title="切换横屏游玩视野">
+                <span>⟳ 横屏模式</span>
+              </button>
+              <button id="btn-title-fullscreen" class="title-share-btn" type="button" title="开启全屏沉浸体验">
+                <span>⛶ 全屏游玩</span>
               </button>
               <button id="btn-title-share" class="title-share-btn" type="button" title="复制链接分享给好友">
                 <span>🔗 分享给好友</span>
@@ -193,6 +207,9 @@
                   <button class="dd-item" type="button" data-chapter="ch5">破晓露台</button>
                 </div>
               </div>
+              <button id="btn-landscape" class="hud-ornate-pill" type="button" title="横屏/竖屏模式">⟳</button>
+              <button id="btn-fullscreen" class="hud-ornate-pill" type="button" title="全屏模式">⛶</button>
+              <button id="btn-zen" class="hud-ornate-pill" type="button" title="纯净观景模式（隐藏界面）">👁</button>
               <button id="btn-share" class="hud-ornate-pill" type="button" title="分享游戏链接给好友">🔗</button>
               <button id="btn-save" class="hud-ornate-pill" type="button" title="立即保存进度">💾</button>
               <button id="btn-audio" class="hud-ornate-pill" type="button" title="声音开关">🔊</button>
@@ -271,6 +288,8 @@
           </button>
         </div>
       </div>
+
+      <button id="btn-zen-exit" class="zen-exit-btn hidden" type="button" title="恢复游戏界面">✦ 显示界面</button>
 
       <!-- 4. Quest & Activity Board Modal -->
       <div id="quest-board-modal" class="modal-overlay hidden">

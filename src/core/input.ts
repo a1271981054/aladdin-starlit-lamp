@@ -24,6 +24,7 @@ export class InputController {
   public pitch = 0.28;
   public manualOrbit = false;
   public manualOrbitCooldown = 0;
+  public forceLandscapeRotated = false;
   public rubDelta = 0;
   public rubActive = false;
   public descendHeld = false;
@@ -82,9 +83,11 @@ export class InputController {
       }
     };
     this.onPointerMoveBound = (e) => {
+      const sdx = e.clientX - this.lastX;
+      const sdy = e.clientY - this.lastY;
+      const dx = this.forceLandscapeRotated ? sdy : sdx;
+      const dy = this.forceLandscapeRotated ? -sdx : sdy;
       if (this.rubActive) {
-        const dx = e.clientX - this.lastX;
-        const dy = e.clientY - this.lastY;
         this.lastX = e.clientX;
         this.lastY = e.clientY;
         if (Math.abs(dx) + Math.abs(dy) < 220) {
@@ -93,8 +96,6 @@ export class InputController {
         return;
       }
       if (this.cameraPointerId === e.pointerId) {
-        const dx = e.clientX - this.lastX;
-        const dy = e.clientY - this.lastY;
         this.lastX = e.clientX;
         this.lastY = e.clientY;
         if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > 5) {

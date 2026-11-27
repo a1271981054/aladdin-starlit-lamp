@@ -202,7 +202,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   const fog = new THREE.FogExp2(0x3b2d52, 0.0055);
   scene.fog = fog;
 
-  const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.1, 450);
+  const forced = ctx.input.forceLandscapeRotated;
+  const initAspect = forced ? window.innerHeight / window.innerWidth : window.innerWidth / window.innerHeight;
+  const camera = new THREE.PerspectiveCamera(56, initAspect, 0.1, 450);
 
   // Rich Multi-Light Rig with high-res shadow frustum following Aladdin
   const hemi = new THREE.HemisphereLight(0x8870b5, 0x4f3220, 1.05);
@@ -2326,6 +2328,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   let lastElapsed = 0;
   (window as unknown as { __aladdinTelemetry?: () => unknown }).__aladdinTelemetry = () => ({
     camYaw: ctx.input.yaw,
+    camAspect: camera.aspect,
     playerYaw: aladdin.rotation.y,
     x: aladdin.position.x,
     z: aladdin.position.z,
@@ -2717,9 +2720,11 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       // Check direct 3D screen tap on interactive landmarks/NPCs
       const tap = ctx.input.consumeTap();
       if (tap && !rubModeActive) {
-        const rect = camera.aspect;
-        void rect;
-        tapNdc.set((tap.clientX / window.innerWidth) * 2 - 1, -(tap.clientY / window.innerHeight) * 2 + 1);
+        const tapW = ctx.input.forceLandscapeRotated ? window.innerHeight : window.innerWidth;
+        const tapH = ctx.input.forceLandscapeRotated ? window.innerWidth : window.innerHeight;
+        const stageX = ctx.input.forceLandscapeRotated ? tap.clientY : tap.clientX;
+        const stageY = ctx.input.forceLandscapeRotated ? window.innerWidth - tap.clientX : tap.clientY;
+        tapNdc.set((stageX / tapW) * 2 - 1, -(stageY / tapH) * 2 + 1);
         raycaster.setFromCamera(tapNdc, camera);
         const candidates = interactTargets.filter((t) => t.enabled());
         const hits = raycaster.intersectObjects(

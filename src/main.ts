@@ -27,7 +27,7 @@ const renderer = new THREE.WebGLRenderer({
   preserveDrawingBuffer: true
 });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -73,7 +73,13 @@ const btnClock = document.getElementById('btn-clock')!;
 const btnQuests = document.getElementById('btn-quests')!;
 const btnMap = document.getElementById('btn-map')!;
 const minimapWrap = document.getElementById('minimap-wrap')!;
+const btnTitleLandscape = document.getElementById('btn-title-landscape')!;
+const btnTitleFullscreen = document.getElementById('btn-title-fullscreen')!;
 const btnTitleShare = document.getElementById('btn-title-share')!;
+const btnLandscape = document.getElementById('btn-landscape')!;
+const btnFullscreen = document.getElementById('btn-fullscreen')!;
+const btnZen = document.getElementById('btn-zen')!;
+const btnZenExit = document.getElementById('btn-zen-exit')!;
 const btnShare = document.getElementById('btn-share')!;
 const btnSave = document.getElementById('btn-save')!;
 const btnAudio = document.getElementById('btn-audio')!;
@@ -547,8 +553,8 @@ btnCloseMap.addEventListener('click', () => mapModal.classList.add('hidden'));
 
 fullCanvas.addEventListener('click', (e) => {
   const rect = fullCanvas.getBoundingClientRect();
-  const u = (e.clientX - rect.left) / rect.width;
-  const v = (e.clientY - rect.top) / rect.height;
+  const u = input.forceLandscapeRotated ? (e.clientY - rect.top) / rect.height : (e.clientX - rect.left) / rect.width;
+  const v = input.forceLandscapeRotated ? (rect.right - e.clientX) / rect.width : (e.clientY - rect.top) / rect.height;
   const pin = mapRenderer.hitTestFullMapPin(u, v, WORLD_PINS);
   if (pin) {
     activeWorld?.fastTravelTo(pin.id);
@@ -589,7 +595,179 @@ async function shareGameLink(): Promise<void> {
 btnShare.addEventListener('click', () => void shareGameLink());
 btnTitleShare.addEventListener('click', () => void shareGameLink());
 
+function getDocFullscreenElement(): Element | null {
+  const doc = document as Document & { webkitFullscreenElement?: Element | null };
+  return document.fullscreenElement || doc.webkitFullscreenElement || null;
+}
+
+function getLogicalViewport(): { w: number; h: number; forced: boolean } {
+  const isPortrait = window.innerHeight > window.innerWidth;
+  if (!isPortrait && document.body.classList.contains('force-landscape')) {
+    document.body.classList.remove('force-landscape');
+  }
+  const forced = document.body.classList.contains('force-landscape') && isPortrait;
+  return {
+    w: forced ? window.innerHeight : window.innerWidth,
+    h: forced ? window.innerWidth : window.innerHeight,
+    forced
+  };
+}
+
+function syncDisplayModeButtons(): void {
+  const fsActive = Boolean(getDocFullscreenElement()) || document.body.classList.contains('immersive-fs');
+  const forceLand = document.body.classList.contains('force-landscape');
+  const isLandscape = window.innerWidth > window.innerHeight || forceLand;
+
+  btnFullscreen.classList.toggle('active', fsActive);
+  btnTitleFullscreen.classList.toggle('active', fsActive);
+  btnTitleFullscreen.textContent = fsActive ? '✕ 退出全屏' : '⛶ 全屏游玩';
+
+  btnLandscape.classList.toggle('active', forceLand || window.innerWidth > window.innerHeight);
+  btnTitleLandscape.classList.toggle('active', isLandscape);
+  btnTitleLandscape.textContent = forceLand ? '⟳ 恢复竖屏' : isLandscape ? '⟳ 横屏已开启' : '⟳ 横屏模式';
+}
+
+function resizeViewport(): void {
+  const { w, h, forced } = getLogicalViewport();
+  input.forceLandscapeRotated = forced;
+  renderer.setSize(w, h, false);
+  composer.setSize(w, h);
+  if (activeWorld) {
+    activeWorld.camera.aspect = w / h;
+    activeWorld.camera.updateProjectionMatrix();
+  }
+  syncDisplayModeButtons();
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('timeout')), ms);
+    promise.then(
+      (v) => {
+        window.clearTimeout(timer);
+        resolve(v);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function toggleFullscreen(): Promise<void> {
+  const doc = document as Document & { webkitExitFullscreen?: () => Promise<void> | void };
+  const root = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
+  if (getDocFullscreenElement()) {
+    try {
+      if (document.exitFullscreen) await withTimeout(document.exitFullscreen(), 350);
+      else if (doc.webkitExitFullscreen) await Promise.resolve(doc.webkitExitFullscreen());
+    } catch {
+      // Ignore exit errors
+    }
+    document.body.classList.remove('immersive-fs');
+    resizeViewport();
+    return;
+  }
+
+  let enteredNative = false;
+  try {
+    if (root.requestFullscreen) {
+      await withTimeout(root.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions), 350);
+      enteredNative = Boolean(getDocFullscreenElement());
+    } else if (root.webkitRequestFullscreen) {
+      await Promise.resolve(root.webkitRequestFullscreen());
+      enteredNative = Boolean(getDocFullscreenElement());
+    }
+  } catch {
+    enteredNative = false;
+  }
+
+  if (!enteredNative) {
+    const next = !document.body.classList.contains('immersive-fs');
+    document.body.classList.toggle('immersive-fs', next);
+    window.scrollTo(0, 1);
+    if (next) {
+      ui.showSubtitle('✦ 已开启沉浸视界（iOS 浏览器点分享「添加到主屏幕」可全屏无地址栏）', 3600);
+    }
+  } else {
+    ui.showSubtitle('✦ 已进入全屏沉浸模式（再点 ⛶ 或按 Esc 退出）', 2600);
+  }
+  resizeViewport();
+}
+
+async function toggleLandscapeMode(): Promise<void> {
+  const orient = screen.orientation as ScreenOrientation & {
+    lock?: (o: string) => Promise<void>;
+    unlock?: () => void;
+  };
+
+  if (document.body.classList.contains('force-landscape')) {
+    document.body.classList.remove('force-landscape');
+    try {
+      orient?.unlock?.();
+    } catch {
+      // Ignore unsupported unlock
+    }
+    resizeViewport();
+    ui.showSubtitle('✦ 已恢复默认竖屏视角', 2200);
+    return;
+  }
+
+  if (window.innerHeight > window.innerWidth) {
+    // Attempt native orientation lock quickly where supported (Android Chrome in fullscreen)
+    let lockedNatively = false;
+    try {
+      const root = document.documentElement;
+      if (!getDocFullscreenElement() && root.requestFullscreen) {
+        await withTimeout(root.requestFullscreen(), 300);
+      }
+      if (orient?.lock) {
+        await withTimeout(orient.lock('landscape'), 300);
+        lockedNatively = window.innerWidth > window.innerHeight;
+      }
+    } catch {
+      lockedNatively = false;
+    }
+
+    if (!lockedNatively || window.innerHeight >= window.innerWidth) {
+      document.body.classList.add('force-landscape');
+      ui.showSubtitle('✦ 已切换横屏宽视野模式（横握手机体验更佳，再点 ⟳ 恢复）', 3200);
+    } else {
+      ui.showSubtitle('✦ 已切换至原生横屏全屏模式', 2600);
+    }
+    resizeViewport();
+    return;
+  }
+
+  ui.showSubtitle('✦ 当前已处于横屏宽视野，点击 ⛶ 可切换全屏沉浸模式', 2600);
+  syncDisplayModeButtons();
+}
+
+function setZenMode(active: boolean): void {
+  document.body.classList.toggle('zen-mode', active);
+  btnZen.classList.toggle('active', active);
+  btnZenExit.classList.toggle('hidden', !active);
+}
+
+btnFullscreen.addEventListener('click', () => void toggleFullscreen());
+btnTitleFullscreen.addEventListener('click', () => void toggleFullscreen());
+btnLandscape.addEventListener('click', () => void toggleLandscapeMode());
+btnTitleLandscape.addEventListener('click', () => void toggleLandscapeMode());
+btnZen.addEventListener('click', () => setZenMode(!document.body.classList.contains('zen-mode')));
+btnZenExit.addEventListener('click', () => setZenMode(false));
+
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'KeyF' && !hud.classList.contains('hidden')) {
+    void toggleFullscreen();
+  } else if (e.code === 'KeyH' && !hud.classList.contains('hidden')) {
+    setZenMode(!document.body.classList.contains('zen-mode'));
+  }
+});
+
 btnHome.addEventListener('click', () => {
+  setZenMode(false);
   activeWorld?.saveNow();
   refreshContinueButton();
   ++loadToken;
@@ -610,9 +788,11 @@ const JOY_DEADZONE = 0.20;
 
 function updateJoystickFromPointer(clientX: number, clientY: number): void {
   const rect = touchJoystick.getBoundingClientRect();
-  const maxR = Math.max(44, rect.width * 0.42);
-  const dx = clientX - joyOriginX;
-  const dy = clientY - joyOriginY;
+  const maxR = Math.max(44, Math.min(rect.width, rect.height) * 0.42);
+  const sdx = clientX - joyOriginX;
+  const sdy = clientY - joyOriginY;
+  const dx = input.forceLandscapeRotated ? sdy : sdx;
+  const dy = input.forceLandscapeRotated ? -sdx : sdy;
   const dist = Math.hypot(dx, dy);
 
   let visX = dx;
@@ -704,16 +884,11 @@ interactPrompt.addEventListener('click', (e) => {
   input.queueInteract();
 });
 
-window.addEventListener('resize', () => {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  renderer.setSize(w, h);
-  composer.setSize(w, h);
-  if (activeWorld) {
-    activeWorld.camera.aspect = w / h;
-    activeWorld.camera.updateProjectionMatrix();
-  }
-});
+window.addEventListener('resize', resizeViewport);
+window.addEventListener('orientationchange', resizeViewport);
+document.addEventListener('fullscreenchange', resizeViewport);
+document.addEventListener('webkitfullscreenchange', resizeViewport);
+resizeViewport();
 
 const clock = new THREE.Clock();
 let totalElapsed = 0;

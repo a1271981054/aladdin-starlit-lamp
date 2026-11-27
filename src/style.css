@@ -22,6 +22,7 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
   overscroll-behavior: none;
   touch-action: none;
@@ -47,7 +48,7 @@ h3,
 }
 
 #game-canvas {
-  position: fixed;
+  position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -224,6 +225,47 @@ h3,
 
 .title-share-btn:active {
   transform: scale(0.96);
+}
+
+.title-util-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.hud-ornate-pill.active,
+.title-share-btn.active {
+  border-color: #ffd27d;
+  background: linear-gradient(180deg, rgba(64, 48, 18, 0.94), rgba(32, 22, 8, 0.96));
+  color: #ffe9aa;
+  box-shadow: 0 0 12px rgba(255, 210, 125, 0.45);
+}
+
+.zen-exit-btn {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 25;
+  appearance: none;
+  border: 1.5px solid rgba(255, 210, 125, 0.65);
+  background: rgba(10, 16, 38, 0.78);
+  color: #ffe9aa;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 999px;
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+}
+
+.hud {
+  transition: opacity 0.2s ease;
+}
+
+body.zen-mode #hud {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .btn-primary {
@@ -1514,4 +1556,434 @@ h3,
     width: 34px;
     height: 34px;
   }
+}
+
+/* Force-Landscape 90° Rotated Stage for Portrait-Locked Phones / iOS Safari */
+body.force-landscape #app {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 100vh;
+  width: 100dvh;
+  height: 100vw;
+  height: 100dvw;
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+  overflow: hidden;
+}
+
+/* Compact Mobile Landscape Layout (Native Landscape Phones + Force-Landscape Mode) */
+@media (orientation: landscape) and (max-height: 540px) {
+  .title-content {
+    padding: 8px 16px 10px;
+    gap: 6px;
+  }
+
+  .title-logo-img {
+    width: clamp(180px, 32%, 290px);
+  }
+
+  .plate-btn {
+    min-width: 154px;
+    height: 50px;
+    font-size: 13px;
+    padding: 11px 16px 6px;
+  }
+
+  .title-share-btn {
+    padding: 6px 12px;
+    font-size: 11.5px;
+  }
+
+  .orb-thumb {
+    width: 36px;
+    height: 36px;
+  }
+
+  .orb-label {
+    font-size: 10px;
+  }
+
+  .modal-card {
+    max-height: 92%;
+    overflow-y: auto;
+    padding: 14px 18px;
+  }
+
+  .hud-top-bar {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    top: max(6px, env(safe-area-inset-top));
+    max-width: none;
+    gap: 8px;
+  }
+
+  .hud-top-left-row {
+    width: auto;
+    max-width: 46%;
+    flex: 0 1 auto;
+    gap: 6px;
+  }
+
+  .minimap-wrap {
+    width: 64px;
+    height: 64px;
+  }
+
+  #minimap-canvas {
+    inset: 6px;
+    width: 52px;
+    height: 52px;
+  }
+
+  .hud-quest-card {
+    flex: 0 1 275px;
+    width: clamp(200px, 30vw, 275px);
+    min-width: 180px;
+    max-width: 100%;
+    min-height: 54px;
+    padding: 7px 22px 8px 22px;
+  }
+
+  .hud-chapter {
+    font-size: 10px;
+  }
+
+  .hud-dist-pill {
+    font-size: 9.5px;
+    padding: 1px 5px;
+  }
+
+  .hud-quest {
+    font-size: 10.5px;
+    line-height: 1.28;
+  }
+
+  .hud-top-right-col {
+    width: auto;
+    max-width: 52%;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .hud-top-right {
+    gap: 4px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .hud-ornate-pill {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
+  .hud-sprite-btn {
+    width: 28px;
+    height: 28px;
+  }
+
+  .hud-dropdown-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+
+  .hud-inventory {
+    gap: 4px;
+  }
+
+  .inv-chip {
+    padding: 2px 6px;
+    font-size: 10.5px;
+  }
+
+  .touch-joystick {
+    width: 108px;
+    height: 108px;
+    left: max(14px, env(safe-area-inset-left));
+    bottom: max(10px, env(safe-area-inset-bottom));
+  }
+
+  .joy-knob {
+    width: 44px;
+    height: 44px;
+  }
+
+  .touch-actions {
+    width: 172px;
+    height: 152px;
+    right: max(14px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .sprite-action-btn.action-primary {
+    right: 2px;
+    bottom: 0;
+  }
+
+  .sprite-action-btn.action-primary .btn-icon-box {
+    width: 68px;
+    height: 68px;
+  }
+
+  .sprite-action-btn.action-secondary {
+    right: 84px;
+    bottom: 6px;
+  }
+
+  .sprite-action-btn.action-secondary .btn-icon-box {
+    width: 52px;
+    height: 52px;
+  }
+
+  .sprite-action-btn.action-skill {
+    right: 70px;
+    bottom: 86px;
+  }
+
+  .sprite-action-btn.action-skill .btn-icon-box {
+    width: 46px;
+    height: 46px;
+  }
+
+  .sprite-action-btn.action-aux {
+    right: 12px;
+    bottom: 92px;
+  }
+
+  .sprite-action-btn.action-aux .btn-icon-box {
+    width: 40px;
+    height: 40px;
+  }
+
+  .stamina-wheel {
+    right: 148px;
+    bottom: 84px;
+    width: 30px;
+    height: 30px;
+  }
+
+  .interact-prompt {
+    bottom: 166px;
+    right: max(14px, env(safe-area-inset-right));
+    padding: 6px 14px;
+    font-size: 12px;
+  }
+
+  .subtitle-bar {
+    bottom: 10px;
+    width: min(420px, calc(100% - 330px));
+    min-height: 50px;
+    padding: 10px 20px;
+    font-size: 11.5px;
+  }
+}
+
+/* Identical Compact Landscape Rules When Virtual Force-Landscape Is Active */
+body.force-landscape .title-content {
+  padding: 8px 16px 10px;
+  gap: 6px;
+}
+
+body.force-landscape .title-logo-img {
+  width: clamp(180px, 32%, 290px);
+}
+
+body.force-landscape .plate-btn {
+  min-width: 154px;
+  height: 50px;
+  font-size: 13px;
+  padding: 11px 16px 6px;
+}
+
+body.force-landscape .title-share-btn {
+  padding: 6px 12px;
+  font-size: 11.5px;
+}
+
+body.force-landscape .orb-thumb {
+  width: 36px;
+  height: 36px;
+}
+
+body.force-landscape .orb-label {
+  font-size: 10px;
+}
+
+body.force-landscape .modal-card {
+  max-height: 92%;
+  overflow-y: auto;
+  padding: 14px 18px;
+}
+
+body.force-landscape .hud-top-bar {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  top: max(6px, env(safe-area-inset-top));
+  max-width: none;
+  gap: 8px;
+}
+
+body.force-landscape .hud-top-left-row {
+  width: auto;
+  max-width: 46%;
+  flex: 0 1 auto;
+  gap: 6px;
+}
+
+body.force-landscape .minimap-wrap {
+  width: 64px;
+  height: 64px;
+}
+
+body.force-landscape #minimap-canvas {
+  inset: 6px;
+  width: 52px;
+  height: 52px;
+}
+
+body.force-landscape .hud-quest-card {
+  flex: 0 1 285px;
+  width: clamp(200px, 32dvh, 285px);
+  min-width: 180px;
+  max-width: 100%;
+  min-height: 54px;
+  padding: 7px 22px 8px 22px;
+}
+
+body.force-landscape .hud-chapter {
+  font-size: 10px;
+}
+
+body.force-landscape .hud-dist-pill {
+  font-size: 9.5px;
+  padding: 1px 5px;
+}
+
+body.force-landscape .hud-quest {
+  font-size: 10.5px;
+  line-height: 1.28;
+}
+
+body.force-landscape .hud-top-right-col {
+  width: auto;
+  max-width: 52%;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+body.force-landscape .hud-top-right {
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+body.force-landscape .hud-ornate-pill {
+  padding: 4px 7px;
+  font-size: 11px;
+}
+
+body.force-landscape .hud-sprite-btn {
+  width: 28px;
+  height: 28px;
+}
+
+body.force-landscape .hud-dropdown-btn {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+body.force-landscape .hud-inventory {
+  gap: 4px;
+}
+
+body.force-landscape .inv-chip {
+  padding: 2px 6px;
+  font-size: 10.5px;
+}
+
+body.force-landscape .touch-joystick {
+  width: 108px;
+  height: 108px;
+  left: max(14px, env(safe-area-inset-left));
+  bottom: max(10px, env(safe-area-inset-bottom));
+}
+
+body.force-landscape .joy-knob {
+  width: 44px;
+  height: 44px;
+}
+
+body.force-landscape .touch-actions {
+  width: 172px;
+  height: 152px;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(8px, env(safe-area-inset-bottom));
+}
+
+body.force-landscape .sprite-action-btn.action-primary {
+  right: 2px;
+  bottom: 0;
+}
+
+body.force-landscape .sprite-action-btn.action-primary .btn-icon-box {
+  width: 68px;
+  height: 68px;
+}
+
+body.force-landscape .sprite-action-btn.action-secondary {
+  right: 84px;
+  bottom: 6px;
+}
+
+body.force-landscape .sprite-action-btn.action-secondary .btn-icon-box {
+  width: 52px;
+  height: 52px;
+}
+
+body.force-landscape .sprite-action-btn.action-skill {
+  right: 70px;
+  bottom: 86px;
+}
+
+body.force-landscape .sprite-action-btn.action-skill .btn-icon-box {
+  width: 46px;
+  height: 46px;
+}
+
+body.force-landscape .sprite-action-btn.action-aux {
+  right: 12px;
+  bottom: 92px;
+}
+
+body.force-landscape .sprite-action-btn.action-aux .btn-icon-box {
+  width: 40px;
+  height: 40px;
+}
+
+body.force-landscape .stamina-wheel {
+  right: 148px;
+  bottom: 84px;
+  width: 30px;
+  height: 30px;
+}
+
+body.force-landscape .interact-prompt {
+  bottom: 166px;
+  right: max(14px, env(safe-area-inset-right));
+  padding: 6px 14px;
+  font-size: 12px;
+}
+
+body.force-landscape .subtitle-bar {
+  bottom: 10px;
+  width: min(420px, calc(100% - 330px));
+  min-height: 50px;
+  padding: 10px 20px;
+  font-size: 11.5px;
 }
