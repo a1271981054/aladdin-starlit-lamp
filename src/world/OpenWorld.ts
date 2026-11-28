@@ -232,7 +232,8 @@ export async function createOpenWorld(
   sun.shadow.camera.right = 28;
   sun.shadow.camera.top = 28;
   sun.shadow.camera.bottom = -28;
-  sun.shadow.bias = -0.0005;
+  sun.shadow.bias = -0.0003;
+  sun.shadow.normalBias = 0.04;
   scene.add(sun);
   scene.add(sun.target);
 
@@ -3589,7 +3590,7 @@ export async function createOpenWorld(
         camDesired.y = Math.min(camDesired.y, 15.2);
       }
 
-      camera.position.lerp(camDesired, Math.min(1, dt * 8.5));
+      camera.position.lerp(camDesired, 1 - Math.exp(-9.5 * dt));
       camera.lookAt(aladdin.position.x, aladdin.position.y + 1.25, aladdin.position.z);
 
       // Update Minimap & HUD telemetry ~12Hz to save mobile CPU

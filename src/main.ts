@@ -30,8 +30,8 @@ let currentDpr = maxDeviceDpr;
 renderer.setPixelRatio(currentDpr);
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
 
@@ -149,7 +149,6 @@ let lastClockPhase: 'day' | 'night' = 'day';
 
 function captureCanvasDataUrl(): string {
   if (activeWorld) {
-    renderer.shadowMap.needsUpdate = true;
     renderer.render(activeWorld.scene, activeWorld.camera);
   }
   return canvas.toDataURL('image/png');
@@ -904,12 +903,15 @@ resizeViewport();
 
 const clock = new THREE.Clock();
 let totalElapsed = 0;
-let lastFrameMs = 0;
+let lastRafNow = 0;
+let rafAvgMs = 16.67;
+let rafTick = 0;
+let isHighRefresh = false;
 let renderFrameCount = 0;
 let perfAccumMs = 0;
 let perfFrames = 0;
+let pendingDpr: number | null = null;
 let pausedLastFrame = false;
-const MIN_FRAME_INTERVAL_MS = 1000 / 60 - 1.5;
 
 (window as unknown as { __aladdinPerf?: () => unknown }).__aladdinPerf = () => {
   let activePointLights = 0;
@@ -927,7 +929,9 @@ const MIN_FRAME_INTERVAL_MS = 1000 / 60 - 1.5;
     textures: renderer.info.memory.textures,
     pixelRatio: currentDpr,
     renderFrames: renderFrameCount,
-    activePointLights
+    activePointLights,
+    shadowAutoUpdate: renderer.shadowMap.autoUpdate,
+    highRefreshThrottle: isHighRefresh
   };
 };
 
@@ -941,6 +945,17 @@ function isRenderPaused(): boolean {
 
 function animate(now = 0): void {
   requestAnimationFrame(animate);
+  rafTick += 1;
+
+  if (lastRafNow > 0 && now > lastRafNow) {
+    const rawDelta = now - lastRafNow;
+    if (rawDelta < 50) {
+      rafAvgMs = rafAvgMs * 0.9 + rawDelta * 0.1;
+      isHighRefresh = rafAvgMs < 11.5;
+    }
+  }
+  lastRafNow = now;
+
   if (isRenderPaused()) {
     pausedLastFrame = true;
     return;
@@ -948,12 +963,18 @@ function animate(now = 0): void {
   if (pausedLastFrame) {
     pausedLastFrame = false;
     clock.getDelta();
-    lastFrameMs = now;
   }
-  if (now - lastFrameMs < MIN_FRAME_INTERVAL_MS) {
+  // On >=90Hz/120Hz displays, strictly skip odd ticks for steady 60Hz pacing without jitter; never skip on 60Hz
+  if (isHighRefresh && rafTick % 2 === 1) {
     return;
   }
-  lastFrameMs = now;
+
+  if (pendingDpr !== null) {
+    currentDpr = pendingDpr;
+    pendingDpr = null;
+    renderer.setPixelRatio(currentDpr);
+    resizeViewport();
+  }
 
   const t0 = performance.now();
   const dt = Math.min(0.05, clock.getDelta());
@@ -961,21 +982,16 @@ function animate(now = 0): void {
 
   if (activeWorld) {
     activeWorld.update(dt, totalElapsed);
-    if (renderFrameCount % 2 === 0) {
-      renderer.shadowMap.needsUpdate = true;
-    }
     renderer.render(activeWorld.scene, activeWorld.camera);
     renderFrameCount += 1;
 
     const frameCost = performance.now() - t0;
     perfAccumMs += frameCost;
     perfFrames += 1;
-    if (perfFrames >= 60) {
+    if (perfFrames >= 90) {
       const avg = perfAccumMs / perfFrames;
-      if (avg > 26 && currentDpr > 0.9) {
-        currentDpr = Math.max(0.9, Number((currentDpr - 0.15).toFixed(2)));
-        renderer.setPixelRatio(currentDpr);
-        resizeViewport();
+      if (avg > 30 && currentDpr > 0.9) {
+        pendingDpr = Math.max(0.9, Number((currentDpr - 0.15).toFixed(2)));
       }
       perfAccumMs = 0;
       perfFrames = 0;
