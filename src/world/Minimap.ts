@@ -169,14 +169,55 @@ export class WorldMapRenderer {
         const rx = ox - half;
         const ry = oy - half;
         const d = Math.hypot(rx, ry);
-        const maxR = half - 13;
+        const maxR = half - 14;
         const fx = d > maxR ? half + (rx / d) * maxR : ox;
         const fy = d > maxR ? half + (ry / d) * maxR : oy;
+
+        // Golden dashed guidance line visible directly inside top-left minimap
+        if (d > 8) {
+          ctx.save();
+          ctx.setLineDash([7, 5]);
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = 'rgba(12, 18, 38, 0.72)';
+          ctx.lineWidth = 4.2;
+          ctx.beginPath();
+          ctx.moveTo(half, half);
+          ctx.lineTo(fx, fy);
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(255, 224, 122, 0.92)';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.moveTo(half, half);
+          ctx.lineTo(fx, fy);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.fillStyle = 'rgba(255, 209, 92, 0.24)';
         ctx.strokeStyle = '#ffd15c';
         ctx.lineWidth = 2.6;
         ctx.beginPath();
-        ctx.arc(fx, fy, 8.5, 0, Math.PI * 2);
+        ctx.arc(fx, fy, 8.8, 0, Math.PI * 2);
+        ctx.fill();
         ctx.stroke();
+
+        // Directional chevron pointer along perimeter when target lies outside minimap radius
+        if (d > maxR) {
+          const ang = Math.atan2(ry, rx);
+          ctx.save();
+          ctx.translate(fx, fy);
+          ctx.rotate(ang);
+          ctx.fillStyle = '#fff4c8';
+          ctx.beginPath();
+          ctx.moveTo(6.2, 0);
+          ctx.lineTo(-2.2, -4.2);
+          ctx.lineTo(-0.4, 0);
+          ctx.lineTo(-2.2, 4.2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
       }
 
       // Orbiting North ('N') compass badge synced to camera rotation

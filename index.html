@@ -164,21 +164,37 @@
 
       <!-- 3. Commercial Ornate Arabian HUD -->
       <div id="hud" class="hud hidden">
+        <div id="damage-flash" class="damage-flash" aria-hidden="true"></div>
         <div class="hud-top-bar">
-          <!-- Top-Left: Heading-Up Rotating Minimap + Ornate Quest Plaque -->
-          <div class="hud-top-left-row">
-            <button id="minimap-wrap" class="minimap-wrap" type="button" title="打开世界地图">
-              <canvas id="minimap-canvas" width="224" height="224"></canvas>
-              <img src="./ui/minimap_frame.png" alt="" class="minimap-frame-img" draggable="false" />
-            </button>
+          <!-- Top-Left: Larger Heading-Up Rotating Minimap + Ornate Quest Plaque & HP Bar -->
+          <div class="hud-top-left-col">
+            <div class="hud-top-left-row">
+              <button id="minimap-wrap" class="minimap-wrap" type="button" title="打开世界地图">
+                <canvas id="minimap-canvas" width="256" height="256"></canvas>
+                <img src="./ui/minimap_frame.png" alt="" class="minimap-frame-img" draggable="false" />
+              </button>
 
-            <button id="hud-quest-card" class="hud-quest-card" type="button" title="打开冒险任务看板">
-              <div class="quest-card-top">
-                <span id="hud-chapter" class="hud-chapter">✦ 主线追踪</span>
-                <span id="hud-subhint" class="hud-dist-pill">距离 0m</span>
-              </div>
-              <div id="hud-quest" class="hud-quest">前往集市东口拜访神秘“叔叔”</div>
-            </button>
+              <button id="hud-quest-card" class="hud-quest-card" type="button" title="打开冒险任务看板">
+                <div class="quest-card-top">
+                  <span id="hud-chapter" class="hud-chapter">✦ 主线追踪</span>
+                  <span id="hud-subhint" class="hud-dist-pill">距离 0m</span>
+                </div>
+                <div id="hud-quest" class="hud-quest">前往集市东口拜访神秘“叔叔”</div>
+              </button>
+            </div>
+            <div id="hud-hp-wrap" class="hud-hp-wrap" title="阿拉丁生命值（靠近集市喷泉可瞬间回满）">
+              <span class="hp-heart">♥</span>
+              <div class="hp-track"><div id="hud-hp-fill" class="hp-fill" style="width: 100%"></div></div>
+              <span id="hud-hp-text" class="hp-text">100/100</span>
+            </div>
+          </div>
+
+          <div id="hud-boss-bar" class="hud-boss-bar hidden" aria-live="polite">
+            <div class="boss-head">
+              <span id="hud-boss-name">魔导师暗影</span>
+              <span id="hud-boss-hp-text">240/240</span>
+            </div>
+            <div class="boss-track"><div id="hud-boss-fill" class="boss-fill" style="width: 100%"></div></div>
           </div>
 
           <!-- Top-Right: Aligned Ornate Utility Bar + Inventory Strip -->
@@ -268,11 +284,13 @@
           <span id="subtitle-text"></span>
         </div>
 
-        <!-- Bottom-Left: Bespoke AI Transparent Joystick Ring + Sapphire Knob -->
-        <div id="touch-joystick" class="touch-joystick" aria-label="虚拟移动摇杆">
-          <div class="joy-base">
-            <img src="./ui/joy_ring.png" alt="" class="joy-ring-img" draggable="false" />
-            <img id="joy-knob" src="./ui/joy_knob.png" alt="" class="joy-knob" draggable="false" />
+        <!-- Bottom-Left: Full-Quadrant Dynamic Floating Virtual Joystick Zone (Honor-of-Kings style) -->
+        <div id="joy-touch-zone" class="joy-touch-zone" aria-label="动态虚拟摇杆触控区">
+          <div id="touch-joystick" class="touch-joystick" aria-label="虚拟移动摇杆">
+            <div class="joy-base">
+              <img src="./ui/joy_ring.png" alt="" class="joy-ring-img" draggable="false" />
+              <img id="joy-knob" src="./ui/joy_knob.png" alt="" class="joy-knob" draggable="false" />
+            </div>
           </div>
         </div>
 
@@ -284,19 +302,31 @@
           </svg>
         </div>
 
-        <!-- Bottom-Right: Asymmetric Thumb-Arc Action Medallions (Hero Primary -> Auxiliary Hierarchy) -->
+        <!-- Bottom-Right: Asymmetric Thumb-Arc Action + Multi-Mode Combat + Flight Controls -->
         <div id="touch-actions" class="touch-actions">
+          <button id="btn-combat-mode" class="combat-mode-pill" type="button" title="切换战斗流派：弯刀 / 拳脚 / 秘法">
+            <span id="combat-mode-badge">⚔ 弯刀</span>
+            <span class="combat-mode-swap">换式</span>
+          </button>
+          <button id="btn-touch-descend" class="sprite-action-btn action-descend hidden" type="button" aria-label="下降">
+            <span class="btn-icon-box"><img src="./ui/btn_descend.png" alt="下降" draggable="false" /></span>
+            <span class="action-tag">下降</span>
+          </button>
           <button id="btn-touch-carpet" class="sprite-action-btn action-skill" type="button" aria-label="飞毯">
             <span class="btn-icon-box"><img src="./ui/btn_carpet.png" alt="飞毯" draggable="false" /></span>
-            <span class="action-tag">飞毯</span>
+            <span id="tag-touch-carpet" class="action-tag">飞毯</span>
           </button>
           <button id="btn-touch-sprint" class="sprite-action-btn action-aux" type="button" aria-label="疾跑">
             <span class="btn-icon-box"><img src="./ui/btn_sprint.png" alt="疾跑" draggable="false" /></span>
             <span class="action-tag">疾跑</span>
           </button>
+          <button id="btn-touch-attack" class="sprite-action-btn action-attack" type="button" aria-label="攻击">
+            <span class="btn-icon-box"><img id="btn-attack-img" src="./ui/btn_sword.png" alt="攻击" draggable="false" /></span>
+            <span id="tag-touch-attack" class="action-tag">弯刀</span>
+          </button>
           <button id="btn-touch-jump" class="sprite-action-btn action-secondary" type="button" aria-label="跳跃">
             <span class="btn-icon-box"><img src="./ui/btn_jump.png" alt="跳跃" draggable="false" /></span>
-            <span class="action-tag">跳跃</span>
+            <span id="tag-touch-jump" class="action-tag">跳跃</span>
           </button>
           <button id="btn-touch-interact" class="sprite-action-btn action-primary interact-main" type="button" aria-label="互动">
             <span class="btn-icon-box"><img src="./ui/btn_interact.png" alt="互动" draggable="false" /></span>

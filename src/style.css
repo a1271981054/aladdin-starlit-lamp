@@ -460,9 +460,18 @@ body.zen-mode #hud {
   pointer-events: none;
 }
 
+.hud-top-left-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  pointer-events: none;
+  max-width: 58%;
+}
+
 .hud-top-left-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-width: 0;
   max-width: 100%;
@@ -471,8 +480,8 @@ body.zen-mode #hud {
 
 .minimap-wrap {
   position: relative;
-  width: 86px;
-  height: 86px;
+  width: 120px;
+  height: 120px;
   flex-shrink: 0;
   padding: 0;
   border: none;
@@ -483,11 +492,107 @@ body.zen-mode #hud {
 
 #minimap-canvas {
   position: absolute;
-  inset: 9px;
-  width: 68px;
-  height: 68px;
+  inset: 12px;
+  width: 96px;
+  height: 96px;
   border-radius: 50%;
   display: block;
+}
+
+.damage-flash {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+  opacity: 0;
+  background: radial-gradient(circle at center, rgba(255, 40, 60, 0) 48%, rgba(220, 24, 48, 0.56) 100%);
+  transition: opacity 0.25s ease;
+}
+
+.damage-flash.active {
+  opacity: 1;
+}
+
+.hud-hp-wrap {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(16, 25, 56, 0.9), rgba(9, 14, 34, 0.92));
+  border: 1.5px solid rgba(255, 210, 125, 0.45);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+}
+
+.hp-heart {
+  color: #ff5e78;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.hp-track {
+  width: 98px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.15);
+  overflow: hidden;
+}
+
+.hp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff5e78, #ff9966);
+  transition: width 0.2s ease;
+}
+
+.hp-fill.low {
+  background: linear-gradient(90deg, #ff2644, #ff6b4a);
+}
+
+.hp-text {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffe9c7;
+}
+
+.hud-boss-bar {
+  position: fixed;
+  top: 82px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(320px, 52vw);
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(32, 12, 48, 0.92), rgba(14, 8, 28, 0.94));
+  border: 1.5px solid rgba(255, 130, 210, 0.65);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  z-index: 18;
+}
+
+.boss-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffd6f8;
+  margin-bottom: 4px;
+}
+
+.boss-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.boss-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #c645ff, #ff4d7e);
+  transition: width 0.15s ease;
 }
 
 .minimap-frame-img {
@@ -836,15 +941,31 @@ body.zen-mode #hud {
   filter: drop-shadow(0 10px 26px rgba(0, 0, 0, 0.65));
 }
 
-/* Virtual Joystick using bespoke AI transparent PNG sprites */
-.touch-joystick {
+/* Full-Quadrant Dynamic Floating Joystick Zone + Resting Anchor Ring */
+.joy-touch-zone {
   position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 42%;
+  height: 48%;
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 12;
+}
+
+.touch-joystick {
+  position: absolute;
   bottom: max(20px, env(safe-area-inset-bottom));
   left: max(20px, env(safe-area-inset-left));
   width: 130px;
   height: 130px;
-  pointer-events: auto;
-  touch-action: none;
+  pointer-events: none;
+  opacity: 0.78;
+  transition: opacity 0.12s ease;
+}
+
+.touch-joystick.is-active {
+  opacity: 1;
 }
 
 .joy-base {
@@ -916,14 +1037,70 @@ body.zen-mode #hud {
   transition: stroke 0.2s ease;
 }
 
-/* Bottom-Right: Asymmetric Thumb-Arc Hierarchy (Hero Primary -> Secondary -> Skill -> Auxiliary) */
+/* Bottom-Right: Asymmetric Thumb-Arc Hierarchy (Interact / Attack / Jump / Carpet / Descend / Sprint / Mode Switch) */
 .touch-actions {
   position: fixed;
   bottom: max(16px, env(safe-area-inset-bottom));
   right: max(18px, env(safe-area-inset-right));
-  width: 214px;
-  height: 186px;
+  width: 244px;
+  height: 204px;
   pointer-events: none;
+  z-index: 14;
+}
+
+.combat-mode-pill {
+  position: absolute;
+  right: 176px;
+  bottom: 112px;
+  z-index: 5;
+  pointer-events: auto;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 206, 118, 0.68);
+  background: linear-gradient(180deg, rgba(44, 20, 34, 0.94), rgba(16, 12, 32, 0.95));
+  color: #ffeab3;
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+}
+
+.combat-mode-pill:active {
+  transform: scale(0.94);
+}
+
+.combat-mode-swap {
+  font-size: 9.5px;
+  color: #6ef6ff;
+  border-left: 1px solid rgba(255, 210, 125, 0.35);
+  padding-left: 5px;
+}
+
+.sprite-action-btn.action-attack {
+  right: 98px;
+  bottom: 2px;
+  z-index: 4;
+}
+
+.sprite-action-btn.action-attack .btn-icon-box {
+  width: 68px;
+  height: 68px;
+}
+
+.sprite-action-btn.action-descend {
+  right: 162px;
+  bottom: 108px;
+  z-index: 3;
+}
+
+.sprite-action-btn.action-descend .btn-icon-box {
+  width: 52px;
+  height: 52px;
 }
 
 .sprite-action-btn {
@@ -970,30 +1147,30 @@ body.zen-mode #hud {
 }
 
 .sprite-action-btn.action-secondary {
-  right: 108px;
-  bottom: 10px;
+  right: 174px;
+  bottom: 24px;
   z-index: 3;
 }
 
 .sprite-action-btn.action-secondary .btn-icon-box {
-  width: 64px;
-  height: 64px;
+  width: 58px;
+  height: 58px;
 }
 
 .sprite-action-btn.action-skill {
-  right: 86px;
-  bottom: 108px;
+  right: 92px;
+  bottom: 112px;
   z-index: 2;
 }
 
 .sprite-action-btn.action-skill .btn-icon-box {
-  width: 56px;
-  height: 56px;
+  width: 52px;
+  height: 52px;
 }
 
 .sprite-action-btn.action-aux {
-  right: 18px;
-  bottom: 116px;
+  right: 20px;
+  bottom: 118px;
   z-index: 2;
   opacity: 0.92;
 }
@@ -1835,6 +2012,11 @@ body.zen-mode #hud {
     gap: 6px;
   }
 
+  .hud-top-left-col {
+    width: 100%;
+    max-width: 100%;
+  }
+
   .hud-top-left-row {
     width: 100%;
     max-width: 100%;
@@ -1843,14 +2025,27 @@ body.zen-mode #hud {
   }
 
   .minimap-wrap {
-    width: 66px;
-    height: 66px;
+    width: 90px;
+    height: 90px;
   }
 
   #minimap-canvas {
-    inset: 7px;
-    width: 52px;
-    height: 52px;
+    inset: 9px;
+    width: 72px;
+    height: 72px;
+  }
+
+  .hud-hp-wrap {
+    padding: 2px 8px;
+  }
+
+  .hp-track {
+    width: 78px;
+  }
+
+  .hud-boss-bar {
+    top: 138px;
+    width: min(290px, 76vw);
   }
 
   .hud-quest-card {
@@ -1901,22 +2096,29 @@ body.zen-mode #hud {
   }
 
   .touch-joystick {
-    width: 124px;
-    height: 124px;
+    width: 120px;
+    height: 120px;
     left: max(12px, env(safe-area-inset-left));
     bottom: max(16px, env(safe-area-inset-bottom));
   }
 
   .joy-knob {
-    width: 50px;
-    height: 50px;
+    width: 48px;
+    height: 48px;
   }
 
   .touch-actions {
-    right: max(12px, env(safe-area-inset-right));
+    right: max(10px, env(safe-area-inset-right));
     bottom: max(14px, env(safe-area-inset-bottom));
-    width: 186px;
-    height: 168px;
+    width: 214px;
+    height: 184px;
+  }
+
+  .combat-mode-pill {
+    right: 150px;
+    bottom: 98px;
+    padding: 4px 8px;
+    font-size: 10px;
   }
 
   .sprite-action-btn.action-primary {
@@ -1925,28 +2127,48 @@ body.zen-mode #hud {
   }
 
   .sprite-action-btn.action-primary .btn-icon-box {
-    width: 74px;
-    height: 74px;
+    width: 70px;
+    height: 70px;
+  }
+
+  .sprite-action-btn.action-attack {
+    right: 84px;
+    bottom: 2px;
+  }
+
+  .sprite-action-btn.action-attack .btn-icon-box {
+    width: 60px;
+    height: 60px;
   }
 
   .sprite-action-btn.action-secondary {
-    right: 92px;
-    bottom: 8px;
+    right: 152px;
+    bottom: 22px;
   }
 
   .sprite-action-btn.action-secondary .btn-icon-box {
-    width: 56px;
-    height: 56px;
+    width: 50px;
+    height: 50px;
+  }
+
+  .sprite-action-btn.action-descend {
+    right: 144px;
+    bottom: 92px;
+  }
+
+  .sprite-action-btn.action-descend .btn-icon-box {
+    width: 46px;
+    height: 46px;
   }
 
   .sprite-action-btn.action-skill {
-    right: 76px;
-    bottom: 96px;
+    right: 82px;
+    bottom: 98px;
   }
 
   .sprite-action-btn.action-skill .btn-icon-box {
-    width: 50px;
-    height: 50px;
+    width: 48px;
+    height: 48px;
   }
 
   .sprite-action-btn.action-aux {
@@ -1955,12 +2177,12 @@ body.zen-mode #hud {
   }
 
   .sprite-action-btn.action-aux .btn-icon-box {
-    width: 44px;
-    height: 44px;
+    width: 42px;
+    height: 42px;
   }
 
   .stamina-wheel {
-    right: 158px;
+    right: 196px;
     bottom: 96px;
     width: 34px;
     height: 34px;
@@ -2100,22 +2322,47 @@ body.force-landscape #app {
     gap: 8px;
   }
 
+  .hud-top-left-col {
+    width: auto;
+    max-width: 48%;
+    gap: 4px;
+  }
+
   .hud-top-left-row {
     width: auto;
-    max-width: 46%;
+    max-width: 100%;
     flex: 0 1 auto;
     gap: 6px;
   }
 
   .minimap-wrap {
-    width: 64px;
-    height: 64px;
+    width: 86px;
+    height: 86px;
   }
 
   #minimap-canvas {
-    inset: 6px;
-    width: 52px;
-    height: 52px;
+    inset: 9px;
+    width: 68px;
+    height: 68px;
+  }
+
+  .hud-hp-wrap {
+    padding: 2px 7px;
+  }
+
+  .hp-track {
+    width: 72px;
+    height: 6px;
+  }
+
+  .hp-text {
+    font-size: 9.5px;
+  }
+
+  .hud-boss-bar {
+    top: 48px;
+    width: 240px;
+    padding: 4px 10px;
   }
 
   .hud-quest-card {
@@ -2191,10 +2438,17 @@ body.force-landscape #app {
   }
 
   .touch-actions {
-    width: 172px;
-    height: 152px;
-    right: max(14px, env(safe-area-inset-right));
+    width: 204px;
+    height: 162px;
+    right: max(12px, env(safe-area-inset-right));
     bottom: max(8px, env(safe-area-inset-bottom));
+  }
+
+  .combat-mode-pill {
+    right: 136px;
+    bottom: 84px;
+    padding: 3px 7px;
+    font-size: 9.5px;
   }
 
   .sprite-action-btn.action-primary {
@@ -2203,45 +2457,65 @@ body.force-landscape #app {
   }
 
   .sprite-action-btn.action-primary .btn-icon-box {
-    width: 68px;
-    height: 68px;
+    width: 64px;
+    height: 64px;
+  }
+
+  .sprite-action-btn.action-attack {
+    right: 76px;
+    bottom: 2px;
+  }
+
+  .sprite-action-btn.action-attack .btn-icon-box {
+    width: 56px;
+    height: 56px;
   }
 
   .sprite-action-btn.action-secondary {
-    right: 84px;
-    bottom: 6px;
+    right: 140px;
+    bottom: 16px;
   }
 
   .sprite-action-btn.action-secondary .btn-icon-box {
-    width: 52px;
-    height: 52px;
-  }
-
-  .sprite-action-btn.action-skill {
-    right: 70px;
-    bottom: 86px;
-  }
-
-  .sprite-action-btn.action-skill .btn-icon-box {
     width: 46px;
     height: 46px;
   }
 
+  .sprite-action-btn.action-descend {
+    right: 132px;
+    bottom: 82px;
+  }
+
+  .sprite-action-btn.action-descend .btn-icon-box {
+    width: 42px;
+    height: 42px;
+  }
+
+  .sprite-action-btn.action-skill {
+    right: 72px;
+    bottom: 86px;
+  }
+
+  .sprite-action-btn.action-skill .btn-icon-box {
+    width: 44px;
+    height: 44px;
+  }
+
   .sprite-action-btn.action-aux {
     right: 12px;
-    bottom: 92px;
+    bottom: 90px;
   }
 
   .sprite-action-btn.action-aux .btn-icon-box {
-    width: 40px;
-    height: 40px;
+    width: 38px;
+    height: 38px;
   }
 
   .stamina-wheel {
-    right: 148px;
-    bottom: 84px;
-    width: 30px;
-    height: 30px;
+    right: 184px;
+    bottom: 80px;
+    width: 28px;
+    height: 28px;
   }
 
   .interact-prompt {
@@ -2423,22 +2697,47 @@ body.force-landscape .hud-top-bar {
   gap: 8px;
 }
 
+body.force-landscape .hud-top-left-col {
+  width: auto;
+  max-width: 48%;
+  gap: 4px;
+}
+
 body.force-landscape .hud-top-left-row {
   width: auto;
-  max-width: 46%;
+  max-width: 100%;
   flex: 0 1 auto;
   gap: 6px;
 }
 
 body.force-landscape .minimap-wrap {
-  width: 64px;
-  height: 64px;
+  width: 86px;
+  height: 86px;
 }
 
 body.force-landscape #minimap-canvas {
-  inset: 6px;
-  width: 52px;
-  height: 52px;
+  inset: 9px;
+  width: 68px;
+  height: 68px;
+}
+
+body.force-landscape .hud-hp-wrap {
+  padding: 2px 7px;
+}
+
+body.force-landscape .hp-track {
+  width: 72px;
+  height: 6px;
+}
+
+body.force-landscape .hp-text {
+  font-size: 9.5px;
+}
+
+body.force-landscape .hud-boss-bar {
+  top: 48px;
+  width: 240px;
+  padding: 4px 10px;
 }
 
 body.force-landscape .hud-quest-card {
@@ -2514,10 +2813,17 @@ body.force-landscape .joy-knob {
 }
 
 body.force-landscape .touch-actions {
-  width: 172px;
-  height: 152px;
-  right: max(14px, env(safe-area-inset-right));
+  width: 204px;
+  height: 162px;
+  right: max(12px, env(safe-area-inset-right));
   bottom: max(8px, env(safe-area-inset-bottom));
+}
+
+body.force-landscape .combat-mode-pill {
+  right: 136px;
+  bottom: 84px;
+  padding: 3px 7px;
+  font-size: 9.5px;
 }
 
 body.force-landscape .sprite-action-btn.action-primary {
@@ -2526,45 +2832,65 @@ body.force-landscape .sprite-action-btn.action-primary {
 }
 
 body.force-landscape .sprite-action-btn.action-primary .btn-icon-box {
-  width: 68px;
-  height: 68px;
+  width: 64px;
+  height: 64px;
+}
+
+body.force-landscape .sprite-action-btn.action-attack {
+  right: 76px;
+  bottom: 2px;
+}
+
+body.force-landscape .sprite-action-btn.action-attack .btn-icon-box {
+  width: 56px;
+  height: 56px;
 }
 
 body.force-landscape .sprite-action-btn.action-secondary {
-  right: 84px;
-  bottom: 6px;
+  right: 140px;
+  bottom: 16px;
 }
 
 body.force-landscape .sprite-action-btn.action-secondary .btn-icon-box {
-  width: 52px;
-  height: 52px;
-}
-
-body.force-landscape .sprite-action-btn.action-skill {
-  right: 70px;
-  bottom: 86px;
-}
-
-body.force-landscape .sprite-action-btn.action-skill .btn-icon-box {
   width: 46px;
   height: 46px;
 }
 
+body.force-landscape .sprite-action-btn.action-descend {
+  right: 132px;
+  bottom: 82px;
+}
+
+body.force-landscape .sprite-action-btn.action-descend .btn-icon-box {
+  width: 42px;
+  height: 42px;
+}
+
+body.force-landscape .sprite-action-btn.action-skill {
+  right: 72px;
+  bottom: 86px;
+}
+
+body.force-landscape .sprite-action-btn.action-skill .btn-icon-box {
+  width: 44px;
+  height: 44px;
+}
+
 body.force-landscape .sprite-action-btn.action-aux {
   right: 12px;
-  bottom: 92px;
+  bottom: 90px;
 }
 
 body.force-landscape .sprite-action-btn.action-aux .btn-icon-box {
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
 }
 
 body.force-landscape .stamina-wheel {
-  right: 148px;
-  bottom: 84px;
-  width: 30px;
-  height: 30px;
+  right: 184px;
+  bottom: 80px;
+  width: 28px;
+  height: 28px;
 }
 
 body.force-landscape .interact-prompt {

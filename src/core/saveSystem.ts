@@ -39,6 +39,10 @@ export interface SaveData {
   cameraYaw?: number;
   cameraPitch?: number;
   finaleChoice?: 'free_genie' | 'bless_city' | null;
+  combatMode?: 'scimitar' | 'unarmed' | 'magic';
+  banditsDefeated?: number;
+  sentinelsDefeated?: number;
+  shadowBossDefeated?: boolean;
 }
 
 const SAVE_KEY = 'aladdin_openworld_save_v1';

@@ -666,19 +666,20 @@ export class SkyAndAtmosphere {
   }
 
   /**
-   * Builds a dynamic flowing Bazaar Fountain system with 8 parabolic glowing water arcs,
-   * animated Fresnel upper & lower basin pools with concentric impact ripples, and 180 splash droplets.
+   * Builds a dynamic realistic Bazaar Fountain system with central crown geyser,
+   * 12 tapered translucent cascading water jets, falling rim water curtain,
+   * Fresnel basin pools with multi-point impact ripples & frothy white foam, and 260 droplets.
    */
   createFountainWaterSystem(): THREE.Group {
     const group = new THREE.Group();
 
-    const makePoolMesh = (radius: number, y: number, showImpactRings: boolean) => {
+    const makePoolMesh = (radius: number, y: number, impactMode: 'lower' | 'upper') => {
       const u = {
         ...this.makeWaterUniforms(),
         uRadius: { value: radius },
-        uImpacts: { value: showImpactRings ? 1.0 : 0.0 }
+        uImpacts: { value: impactMode === 'lower' ? 1.0 : 0.5 }
       };
-      const geo = new THREE.PlaneGeometry(radius * 2.0, radius * 2.0, 32, 32);
+      const geo = new THREE.PlaneGeometry(radius * 2.0, radius * 2.0, 36, 36);
       geo.rotateX(-Math.PI / 2);
       const mat = new THREE.ShaderMaterial({
         uniforms: u,
@@ -691,7 +692,7 @@ export class SkyAndAtmosphere {
           void main() {
             vec3 p = position;
             float d = length(p.xz);
-            p.y += sin(d * 6.0 - uTime * 5.2) * 0.015;
+            p.y += sin(d * 7.5 - uTime * 5.8) * 0.012 + cos(p.x * 5.0 + p.z * 5.0 - uTime * 4.2) * 0.006;
             vXZ = p.xz;
             vec4 wp = modelMatrix * vec4(p, 1.0);
             vWorldPos = wp.xyz;
@@ -712,28 +713,40 @@ export class SkyAndAtmosphere {
           void main() {
             float d = length(vXZ);
             if (d > uRadius) discard;
-            float ringMain = sin(d * 10.0 - uTime * 6.0) * 0.5 + 0.5;
-            float impact = 0.0;
-            if (uImpacts > 0.5) {
-              vec2 p0 = vec2(1.42, 0.0);
-              vec2 p1 = vec2(-1.42, 0.0);
-              vec2 p2 = vec2(0.0, 1.42);
-              vec2 p3 = vec2(0.0, -1.42);
-              float d0 = length(vXZ - p0);
-              float d1 = length(vXZ - p1);
-              float d2 = length(vXZ - p2);
-              float d3 = length(vXZ - p3);
-              float dm = min(min(d0, d1), min(d2, d3));
-              impact = smoothstep(0.62, 0.98, sin(dm * 16.0 - uTime * 8.5) * 0.5 + 0.5) * smoothstep(0.75, 0.0, dm);
+            float radialNorm = d / max(uRadius, 0.01);
+            float ang = atan(vXZ.y, vXZ.x);
+            float ripple = sin(d * 13.0 - uTime * 6.8 + sin(ang * 4.0) * 0.6) * 0.5 + 0.5;
+            float impactFoam = 0.0;
+            if (uImpacts > 0.75) {
+              // 8 jet impact points around r=1.42
+              float minD = 9.0;
+              for (int k = 0; k < 8; k++) {
+                float a = float(k) * 0.78539816;
+                vec2 pt = vec2(cos(a), sin(a)) * 1.42;
+                minD = min(minD, length(vXZ - pt));
+              }
+              float ring = sin(minD * 22.0 - uTime * 11.0) * 0.5 + 0.5;
+              impactFoam = smoothstep(0.55, 0.96, ring) * smoothstep(0.52, 0.0, minD);
+              // Curtain splash ring at r=0.86
+              float dCurtain = abs(d - 0.86);
+              impactFoam += smoothstep(0.18, 0.0, dCurtain) * (0.35 + 0.35 * sin(ang * 12.0 - uTime * 8.0));
+            } else {
+              float centerBoil = smoothstep(0.42, 0.0, d) * (0.45 + 0.4 * sin(d * 20.0 - uTime * 10.0));
+              impactFoam = centerBoil;
             }
             vec3 V = normalize(cameraPosition - vWorldPos);
-            vec3 N = normalize(vec3(cos(vXZ.x * 9.0 + uTime * 4.0) * 0.14, 1.0, sin(vXZ.y * 9.0 - uTime * 4.2) * 0.14));
-            float fresnel = 0.08 + 0.92 * pow(1.0 - max(dot(N, V), 0.0), 3.6);
-            vec3 skyRefl = mix(uHorizon, uZenith, clamp(reflect(-V, N).y + 0.15, 0.0, 1.0));
-            float spec = pow(max(dot(reflect(-V, N), normalize(uSunDir)), 0.0), 72.0);
-            vec3 base = mix(vec3(0.06, 0.44, 0.58), vec3(0.24, 0.84, 0.90), ringMain * 0.45 + 0.3);
-            vec3 col = mix(base, skyRefl, fresnel * 0.65) + uSunColor * spec * 1.2 + vec3(0.88, 0.98, 1.0) * impact * 0.85;
-            gl_FragColor = vec4(col, 0.86);
+            vec3 N = normalize(vec3(
+              cos(vXZ.x * 11.0 + uTime * 4.8) * 0.16 + sin(d * 16.0 - uTime * 7.0) * (vXZ.x / max(d, 0.02)) * 0.1,
+              1.0,
+              sin(vXZ.y * 11.0 - uTime * 4.6) * 0.16 + sin(d * 16.0 - uTime * 7.0) * (vXZ.y / max(d, 0.02)) * 0.1
+            ));
+            float fresnel = 0.12 + 0.88 * pow(1.0 - max(dot(N, V), 0.0), 3.4);
+            vec3 skyRefl = mix(uHorizon, uZenith, clamp(reflect(-V, N).y + 0.18, 0.0, 1.0));
+            float spec = pow(max(dot(reflect(-V, N), normalize(uSunDir)), 0.0), 88.0);
+            vec3 deepCol = mix(vec3(0.03, 0.30, 0.44), vec3(0.14, 0.62, 0.72), ripple * 0.4 + 0.25);
+            vec3 col = mix(deepCol, skyRefl, fresnel * 0.72) + uSunColor * spec * 1.45 + vec3(0.92, 0.98, 1.0) * clamp(impactFoam, 0.0, 1.0) * 0.88;
+            float alpha = mix(0.68, 0.88, fresnel * 0.5 + clamp(impactFoam, 0.0, 0.6) * 0.5 + radialNorm * 0.15);
+            gl_FragColor = vec4(col, alpha);
           }
         `
       });
@@ -742,8 +755,8 @@ export class SkyAndAtmosphere {
       return mesh;
     };
 
-    group.add(makePoolMesh(2.02, 0.78, true));
-    group.add(makePoolMesh(0.62, 2.18, false));
+    group.add(makePoolMesh(2.04, 0.78, 'lower'));
+    group.add(makePoolMesh(0.64, 2.18, 'upper'));
 
     const streamU = {
       uTime: { value: 0 },
@@ -757,70 +770,140 @@ export class SkyAndAtmosphere {
       side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
         varying vec2 vUv;
+        varying vec3 vNormalV;
+        varying vec3 vViewPos;
         void main() {
           vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = -mvPos.xyz;
+          vNormalV = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * mvPos;
         }
       `,
       fragmentShader: /* glsl */ `
         varying vec2 vUv;
+        varying vec3 vNormalV;
+        varying vec3 vViewPos;
         uniform float uTime;
         uniform vec3 uSunColor;
         void main() {
-          float flow1 = sin(vUv.x * 26.0 - uTime * 11.5) * 0.5 + 0.5;
-          float flow2 = cos(vUv.x * 42.0 - uTime * 16.0 + vUv.y * 6.28) * 0.5 + 0.5;
-          float streak = smoothstep(0.28, 0.92, flow1 * 0.62 + flow2 * 0.38);
-          vec3 core = mix(vec3(0.24, 0.78, 0.92), vec3(0.86, 0.98, 1.0), streak);
-          core += uSunColor * streak * 0.25;
-          float endFade = smoothstep(0.0, 0.08, vUv.x) * (1.0 - smoothstep(0.92, 1.0, vUv.x));
-          gl_FragColor = vec4(core, (0.48 + streak * 0.44) * endFade);
+          vec3 N = normalize(vNormalV);
+          vec3 V = normalize(vViewPos);
+          float fresnel = pow(1.0 - abs(dot(N, V)), 2.1);
+          float strand1 = sin(vUv.x * 34.0 - uTime * 15.5 + vUv.y * 12.56) * 0.5 + 0.5;
+          float strand2 = cos(vUv.x * 58.0 - uTime * 21.0 - vUv.y * 18.84) * 0.5 + 0.5;
+          float foam = smoothstep(0.45, 0.96, strand1 * 0.55 + strand2 * 0.45);
+          // Break apart slightly near impact end for natural spray look
+          float sprayNoise = smoothstep(0.15, 0.85, sin(vUv.x * 46.0 - uTime * 18.0 + vUv.y * 25.0) * 0.5 + 0.5);
+          float aeration = mix(0.25, 0.9, vUv.x) * foam;
+          vec3 waterBase = mix(vec3(0.45, 0.82, 0.92), vec3(0.95, 0.99, 1.0), clamp(foam * 0.65 + fresnel * 0.55, 0.0, 1.0));
+          waterBase += uSunColor * (fresnel * 0.4 + aeration * 0.22);
+          float endFade = smoothstep(0.0, 0.06, vUv.x) * (1.0 - smoothstep(0.88, 1.0, vUv.x) * (1.0 - sprayNoise * 0.65));
+          float alpha = clamp((0.22 + fresnel * 0.34 + aeration * 0.38) * endFade, 0.0, 0.82);
+          gl_FragColor = vec4(waterBase, alpha);
         }
       `
     });
 
-    const addArc = (p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3, tubeRadius: number) => {
+    const createTaperedStreamGeo = (
+      curve: THREE.Curve<THREE.Vector3>,
+      segs: number,
+      rStart: number,
+      rEnd: number,
+      radialSegs = 8
+    ) => {
+      const geo = new THREE.TubeGeometry(curve, segs, 1.0, radialSegs, false);
+      const posAttr = geo.attributes.position as THREE.BufferAttribute;
+      const uvAttr = geo.attributes.uv as THREE.BufferAttribute;
+      const center = new THREE.Vector3();
+      const vertex = new THREE.Vector3();
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        curve.getPointAt(t, center);
+        const r = rStart + (rEnd - rStart) * Math.pow(t, 0.85);
+        for (let j = 0; j <= radialSegs; j++) {
+          const idx = i * (radialSegs + 1) + j;
+          vertex.fromBufferAttribute(posAttr, idx);
+          vertex.sub(center).multiplyScalar(r).add(center);
+          posAttr.setXYZ(idx, vertex.x, vertex.y, vertex.z);
+          // Also encode progress along tube cleanly in u
+          uvAttr.setX(idx, t);
+        }
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
+
+    const addTaperedArc = (p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3, rStart: number, rEnd: number) => {
       const curve = new THREE.QuadraticBezierCurve3(p0, p1, p2);
-      const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 20, tubeRadius, 8, false), streamMat);
+      const tube = new THREE.Mesh(createTaperedStreamGeo(curve, 22, rStart, rEnd, 8), streamMat);
       group.add(tube);
     };
 
-    // 4 Upper Tier Diagonal Cascading Arcs
+    // Central Crown Vertical Fountain Plume (from finial y=3.02 up to y=4.05)
+    addTaperedArc(
+      new THREE.Vector3(0, 2.95, 0),
+      new THREE.Vector3(0.02, 3.65, 0.02),
+      new THREE.Vector3(0, 4.08, 0),
+      0.045,
+      0.016
+    );
+
+    // 4 Upper Tier Diagonal Parabolic Jets
     for (const [sx, sz] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
-      addArc(
-        new THREE.Vector3(sx * 0.13, 3.06, sz * 0.13),
-        new THREE.Vector3(sx * 0.38, 3.16, sz * 0.38),
-        new THREE.Vector3(sx * 0.46, 2.18, sz * 0.46),
+      addTaperedArc(
+        new THREE.Vector3(sx * 0.11, 3.06, sz * 0.11),
+        new THREE.Vector3(sx * 0.34, 3.24, sz * 0.34),
+        new THREE.Vector3(sx * 0.45, 2.18, sz * 0.45),
+        0.018,
         0.036
       );
     }
-    // 4 Cardinal Main Spout Arcs pouring into Lower Basin
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      addArc(
+
+    // 8 Lower Main Spout Jets arcing naturally under gravity into Lower Basin
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      const dx = Math.cos(a);
+      const dz = Math.sin(a);
+      addTaperedArc(
         new THREE.Vector3(dx * 0.56, 2.14, dz * 0.56),
-        new THREE.Vector3(dx * 1.18, 2.16, dz * 1.18),
-        new THREE.Vector3(dx * 1.42, 0.78, dz * 1.42),
-        0.055
+        new THREE.Vector3(dx * 1.12, 2.10, dz * 1.12),
+        new THREE.Vector3(dx * 1.42, 0.76, dz * 1.42),
+        0.024,
+        0.056
       );
     }
 
-    // 180 Animated Fountain Plume & Splash Mist Particles
-    const count = 180;
+    // Translucent Overflow Curtain draping smoothly around Upper Rim -> Lower Basin
+    const curtainGeo = new THREE.CylinderGeometry(0.62, 0.88, 1.38, 28, 8, true);
+    const cUv = curtainGeo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < cUv.count; i++) {
+      // Swap/align vUv.x = downward flow progress so streamMat animates vertically downward
+      const origU = cUv.getX(i);
+      const origV = cUv.getY(i);
+      cUv.setXY(i, 1.0 - origV, origU);
+    }
+    const curtainMesh = new THREE.Mesh(curtainGeo, streamMat);
+    curtainMesh.position.y = 1.47;
+    group.add(curtainMesh);
+
+    // 260 Fine Gravity-Driven Plume & Splash Droplets (realistic soft water beads)
+    const count = 260;
     const pos = new Float32Array(count * 3);
     const vel = new Float32Array(count * 3);
     const phase = new Float32Array(count);
     const origin = new Float32Array(count * 3);
-    const spots: Array<[number, number, number, number]> = [
-      [0, 3.18, 0, 40],
-      [1.42, 0.80, 0, 35],
-      [-1.42, 0.80, 0, 35],
-      [0, 0.80, 1.42, 35],
-      [0, 0.80, -1.42, 35]
-    ];
+    const spots: Array<[number, number, number, number]> = [[0, 3.35, 0, 84]];
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      spots.push([Math.cos(a) * 1.42, 0.80, Math.sin(a) * 1.42, 22]);
+    }
     let idx = 0;
     for (const [ox, oy, oz, n] of spots) {
       for (let i = 0; i < n; i++) {
         const ang = Math.random() * Math.PI * 2;
-        const radial = ox === 0 && oz === 0 ? 0.55 + Math.random() * 0.65 : 0.45 + Math.random() * 0.85;
+        const isCrown = ox === 0 && oz === 0;
+        const radial = isCrown ? 0.18 + Math.random() * 0.42 : 0.35 + Math.random() * 0.72;
         origin[idx * 3] = ox;
         origin[idx * 3 + 1] = oy;
         origin[idx * 3 + 2] = oz;
@@ -828,7 +911,7 @@ export class SkyAndAtmosphere {
         pos[idx * 3 + 1] = oy;
         pos[idx * 3 + 2] = oz;
         vel[idx * 3] = Math.cos(ang) * radial;
-        vel[idx * 3 + 1] = (ox === 0 && oz === 0 ? 2.55 : 1.75) + Math.random() * 0.95;
+        vel[idx * 3 + 1] = (isCrown ? 2.85 : 1.55) + Math.random() * 0.85;
         vel[idx * 3 + 2] = Math.sin(ang) * radial;
         phase[idx] = Math.random();
         idx += 1;
@@ -839,13 +922,13 @@ export class SkyAndAtmosphere {
     const splashPoints = new THREE.Points(
       splashGeo,
       new THREE.PointsMaterial({
-        color: 0xdffbff,
-        size: 0.24,
+        color: 0xeafaff,
+        size: 0.12,
         map: createSoftGlowTexture(),
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.78,
         depthWrite: false,
-        blending: THREE.AdditiveBlending
+        blending: THREE.NormalBlending
       })
     );
     group.add(splashPoints);

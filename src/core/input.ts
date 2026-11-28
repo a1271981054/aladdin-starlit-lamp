@@ -29,6 +29,8 @@ export class InputController {
   public rubActive = false;
   public descendHeld = false;
   public ascendHeld = false;
+  private attackQueued = false;
+  private switchCombatModeQueued: number | 'next' | null = null;
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
@@ -53,9 +55,19 @@ export class InputController {
       if (code === 'AltLeft' || code === 'AltRight') {
         this.walkHeld = true;
       }
-      if (code === 'KeyC' || code === 'ControlLeft') {
+      if (code === 'KeyC' || code === 'KeyQ' || code === 'ControlLeft' || code === 'ControlRight') {
         this.descendHeld = true;
       }
+      if ((code === 'KeyJ' || code === 'KeyX') && !e.repeat) {
+        this.attackQueued = true;
+      }
+      if ((code === 'KeyK' || code === 'Tab') && !e.repeat) {
+        if (code === 'Tab') e.preventDefault();
+        this.switchCombatModeQueued = 'next';
+      }
+      if (code === 'Digit1' && !e.repeat) this.switchCombatModeQueued = 0;
+      if (code === 'Digit2' && !e.repeat) this.switchCombatModeQueued = 1;
+      if (code === 'Digit3' && !e.repeat) this.switchCombatModeQueued = 2;
     };
     this.onKeyUpBound = (e) => {
       const code = e.code;
@@ -63,7 +75,9 @@ export class InputController {
       if (code === 'Space') this.ascendHeld = false;
       if (code === 'ShiftLeft' || code === 'ShiftRight') this.sprintActive = false;
       if (code === 'AltLeft' || code === 'AltRight') this.walkHeld = false;
-      if (code === 'KeyC' || code === 'ControlLeft') this.descendHeld = false;
+      if (code === 'KeyC' || code === 'KeyQ' || code === 'ControlLeft' || code === 'ControlRight') {
+        this.descendHeld = false;
+      }
     };
     this.onPointerDownBound = (e) => {
       if (this.rubActive) {
@@ -230,6 +244,26 @@ export class InputController {
 
   public queueJump(): void {
     this.jumpQueued = true;
+  }
+
+  public queueAttack(): void {
+    this.attackQueued = true;
+  }
+
+  public consumeAttack(): boolean {
+    if (!this.attackQueued) return false;
+    this.attackQueued = false;
+    return true;
+  }
+
+  public queueSwitchCombatMode(mode: number | 'next' = 'next'): void {
+    this.switchCombatModeQueued = mode;
+  }
+
+  public consumeSwitchCombatMode(): number | 'next' | null {
+    const val = this.switchCombatModeQueued;
+    this.switchCombatModeQueued = null;
+    return val;
   }
 
   public consumeTap(): { clientX: number; clientY: number } | null {

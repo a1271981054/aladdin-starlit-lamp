@@ -31,6 +31,7 @@ import {
 } from '../core/textures';
 import type { ChapterId, ChapterContext, OpenWorldController, QuestInfo, WishCardOption } from '../core/types';
 import { createContactShadow, disposeSceneResources } from '../chapters/common';
+import { CombatSystem, type EnemyArchetype } from './CombatSystem';
 import type { WorldPin } from './Minimap';
 import { SkyAndAtmosphere, type TimeMood } from './SkyAndAtmosphere';
 
@@ -67,6 +68,7 @@ interface WanderingCitizen {
   speed: number;
   pauseTimer: number;
   roleState: AnimState;
+  behaviorTimer: number;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -100,6 +102,14 @@ export function getWorldGroundY(x: number, z: number): number {
   if (x >= 50 && x <= 104 && z >= -30 && z <= -2) {
     const inVault = smoothstep(50, 58, x) * (1 - smoothstep(2, 12, Math.abs(z + 16) - 6));
     y = y * (1 - inVault) + 0.06 * inVault;
+    // Walkable 3-tier circular mirror & lamp dais centered at (83, -16) inside Lion Cave
+    const distDais = Math.hypot(x - 83, z + 16);
+    if (distDais <= 2.6) {
+      y = Math.max(y, 0.78);
+    } else if (distDais <= 4.35) {
+      const daisClimb = 1 - (distDais - 2.6) / 1.75;
+      y = Math.max(y, 0.06 + daisClimb * 0.72);
+    }
   }
 
   // Western Old Town Rooftop Terrace (-48, -10) at y = 3.2m + eastern sandstone ramp
@@ -113,11 +123,11 @@ export function getWorldGroundY(x: number, z: number): number {
     }
   }
 
-  // Northern Marble Palace Courtyard (0, -68) at y = 2.8m + grand southern stepped ramp
+  // Northern Marble Palace Courtyard (0, -68) at y = 2.8m + grand southern stepped ramp (18m wide stairs)
   if (Math.abs(x) <= 25 && z <= -35 && z >= -89) {
     if (z <= -49 && z >= -86 && Math.abs(x) <= 23) {
       y = Math.max(y, 2.8);
-    } else if (z > -49 && z <= -36 && Math.abs(x) <= 10) {
+    } else if (z > -49 && z <= -36 && Math.abs(x) <= 9.0) {
       const rampT = Math.max(0, Math.min(1, (-36 - z) / 13));
       y = Math.max(y, rampT * 2.8);
     }
@@ -382,31 +392,48 @@ export async function createOpenWorld(
   ewRoad.receiveShadow = true;
   scene.add(nsRoad, ewRoad);
 
-  // Western Old Town Rooftop Terrace + Ramp
+  // Western Old Town Rooftop Terrace + Flush Ramp
   const terraceBox = new THREE.Mesh(new THREE.BoxGeometry(24, 3.2, 24), carvedMat);
   terraceBox.position.set(-48, 1.6, -10);
   terraceBox.castShadow = true;
   terraceBox.receiveShadow = true;
   scene.add(terraceBox);
-  const terraceRamp = new THREE.Mesh(new THREE.BoxGeometry(13.8, 0.45, 16), cobbleMat);
-  terraceRamp.position.set(-29.5, 1.5, -10);
+  const terraceRamp = new THREE.Mesh(new THREE.BoxGeometry(13.6, 0.45, 16), cobbleMat);
+  terraceRamp.position.set(-29.5, 1.36, -10);
   terraceRamp.rotation.z = -Math.atan2(3.2, 13);
   terraceRamp.receiveShadow = true;
   terraceRamp.castShadow = true;
   scene.add(terraceRamp);
 
-  // Northern Marble Palace Platform + Grand Stairs Ramp
+  // Northern Marble Palace Platform + Grand 14-Step Staircase & Gold Balustrades
   const palaceBase = new THREE.Mesh(new THREE.BoxGeometry(46, 2.8, 37), marbleMat);
   palaceBase.position.set(0, 1.4, -67.5);
   palaceBase.receiveShadow = true;
   palaceBase.castShadow = true;
   scene.add(palaceBase);
-  const palaceRamp = new THREE.Mesh(new THREE.BoxGeometry(18, 0.45, 13.8), marbleMat);
-  palaceRamp.position.set(0, 1.32, -42.5);
+  const palaceRamp = new THREE.Mesh(new THREE.BoxGeometry(18, 0.4, 13.4), marbleMat);
+  palaceRamp.position.set(0, 1.17, -42.5);
   palaceRamp.rotation.x = Math.atan2(2.8, 13);
   palaceRamp.receiveShadow = true;
   palaceRamp.castShadow = true;
   scene.add(palaceRamp);
+  for (let s = 0; s < 14; s++) {
+    const tStep = (s + 0.5) / 14;
+    const stepTop = tStep * 2.8;
+    const stepZ = -36 - (s + 0.5) * (13 / 14);
+    const stepMesh = new THREE.Mesh(new THREE.BoxGeometry(18, stepTop, 1.02), marbleMat);
+    stepMesh.position.set(0, stepTop * 0.5, stepZ);
+    stepMesh.receiveShadow = true;
+    stepMesh.castShadow = true;
+    scene.add(stepMesh);
+  }
+  for (const bx of [-9.2, 9.2]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.75, 13.6), marbleMat);
+    rail.position.set(bx, 1.62, -42.5);
+    rail.rotation.x = Math.atan2(2.8, 13);
+    rail.castShadow = true;
+    scene.add(rail);
+  }
 
   // Eastern Oasis Animated Realistic Water Basin + Coastal Sandstone Rocks & Reeds
   const oasisWater = skyAtmo.createOasisWaterSystem(10.6);
@@ -656,30 +683,37 @@ export async function createOpenWorld(
   secretChamberGroup.visible = false;
   scene.add(secretChamberGroup);
 
-  // Sculpted Cave Coin Dais + High-Contrast Pedestal & Rim Light for Old Oil Lamp
-  const goldMound = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.6, 0.72, 18), goldPileMat);
-  goldMound.position.set(83, 0.4, -16);
-  goldMound.receiveShadow = true;
-  scene.add(goldMound);
+  // Walkable 3-Tier Stepped Central Dais + High-Contrast Pedestal & Rim Light for Old Oil Lamp
+  const daisSteps: Array<[number, number, number, number, THREE.Material]> = [
+    [4.1, 4.35, 0.28, 0.14, carvedMat],
+    [3.35, 3.55, 0.26, 0.41, carvedMat],
+    [2.6, 2.75, 0.24, 0.66, goldPileMat]
+  ];
+  for (const [rt, rb, h, py, mat] of daisSteps) {
+    const tier = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, 24), mat);
+    tier.position.set(83, py, -16);
+    tier.receiveShadow = true;
+    scene.add(tier);
+  }
 
-  const lampPedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.48, 1.3, 10), carvedMat);
-  lampPedestal.position.set(83, 1.41, -16);
+  const lampPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.12, 1.3, 12), carvedMat);
+  lampPedestal.position.set(83, 1.43, -16);
   lampPedestal.castShadow = true;
   scene.add(lampPedestal);
 
   const lampVelvetPad = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.88, 0.98, 0.16, 16),
+    new THREE.CylinderGeometry(0.84, 0.94, 0.16, 16),
     new THREE.MeshStandardMaterial({ color: 0x16285a, roughness: 0.55 })
   );
-  lampVelvetPad.position.set(83, 2.14, -16);
+  lampVelvetPad.position.set(83, 2.16, -16);
   scene.add(lampVelvetPad);
 
   const lampHaloRing = new THREE.Mesh(
-    new THREE.RingGeometry(1.4, 1.75, 24),
+    new THREE.RingGeometry(1.3, 1.68, 24),
     new THREE.MeshBasicMaterial({ color: 0x6ef6ff, transparent: true, opacity: 0.72, side: THREE.DoubleSide })
   );
   lampHaloRing.rotation.x = -Math.PI / 2;
-  lampHaloRing.position.set(83, 0.82, -16);
+  lampHaloRing.position.set(83, 0.81, -16);
   scene.add(lampHaloRing);
 
   const lampRimLight = new THREE.PointLight(0x8ff8ff, 14, 10);
@@ -763,7 +797,8 @@ export async function createOpenWorld(
 
   // Oasis Water Pool Boundary (walk along shore; carpet flies above maxY=1.6)
   circles.push({ x: 42, z: 18, radius: 8.6, maxY: 1.6 });
-  addObjectBoxCollider(lampPedestal, 0.15, 0.4);
+  // Smooth circular collider around central lamp pedestal ONLY (raised stepped dais remains walkable!)
+  circles.push({ x: 83, z: -16, radius: 1.15, maxY: 2.6 });
 
   // Palace Carpet Runner leading to Dawn Balcony
   const palaceRunner = new THREE.Mesh(
@@ -842,6 +877,78 @@ export async function createOpenWorld(
     return obj;
   }
 
+  type NpcPropKind = 'lute' | 'carpet' | 'staff' | 'astrolabe' | 'basket' | 'lantern' | 'jug' | 'scroll';
+
+  function createNpcAccessory(kind: NpcPropKind): THREE.Object3D {
+    const g = new THREE.Group();
+    const goldM = new THREE.MeshStandardMaterial({ color: 0xf4c556, metalness: 0.8, roughness: 0.25 });
+    const woodM = new THREE.MeshStandardMaterial({ color: 0x7b4c26, roughness: 0.72 });
+    const clothM = new THREE.MeshStandardMaterial({ color: 0x2694a8, roughness: 0.6 });
+    if (kind === 'lute') {
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), woodM);
+      body.scale.set(0.9, 1.25, 0.55);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 0.42, 6), woodM);
+      neck.position.y = 0.28;
+      g.add(body, neck);
+      g.position.set(0.24, 0.96, 0.22);
+      g.rotation.z = 0.45;
+    } else if (kind === 'carpet') {
+      const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.75, 10), clothM);
+      roll.rotation.z = Math.PI * 0.35;
+      g.add(roll);
+      g.position.set(-0.28, 1.02, 0.12);
+    } else if (kind === 'staff') {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 1.78, 8), woodM);
+      pole.position.y = 0.89;
+      const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 0), new THREE.MeshBasicMaterial({ color: 0x5effe4 }));
+      orb.position.y = 1.82;
+      g.add(pole, orb);
+      g.position.set(0.32, 0, 0.18);
+    } else if (kind === 'astrolabe') {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.018, 6, 16), goldM);
+      const inner = new THREE.Mesh(new THREE.OctahedronGeometry(0.06, 0), new THREE.MeshBasicMaterial({ color: 0xffd77d }));
+      g.add(ring, inner);
+      g.position.set(0.28, 1.08, 0.22);
+    } else if (kind === 'basket') {
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.11, 0.16, 10), woodM);
+      const spice = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.09, 10), new THREE.MeshStandardMaterial({ color: 0xd94e28, roughness: 0.7 }));
+      spice.position.y = 0.1;
+      g.add(bowl, spice);
+      g.position.set(0.26, 0.98, 0.24);
+    } else if (kind === 'lantern') {
+      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.18, 6), goldM);
+      const core = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffcf64 }));
+      g.add(lamp, core);
+      g.position.set(0.28, 0.95, 0.24);
+    } else if (kind === 'jug') {
+      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 0.28, 10), new THREE.MeshStandardMaterial({ color: 0xc26d3d, roughness: 0.65 }));
+      g.add(pot);
+      g.position.set(-0.26, 0.98, 0.18);
+    } else {
+      const scroll = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.34, 8), new THREE.MeshStandardMaterial({ color: 0xf4e3b8, roughness: 0.7 }));
+      scroll.rotation.x = Math.PI * 0.35;
+      g.add(scroll);
+      g.position.set(0.26, 1.0, 0.2);
+    }
+    return markShadowKeep(g);
+  }
+
+  function stylizeNpcInstance(holder: THREE.Group, tintHex: number, propKind?: NpcPropKind): void {
+    holder.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || mesh.userData.keepOnSwap) return;
+      if (mesh.material && !Array.isArray(mesh.material) && 'color' in mesh.material) {
+        const cloned = mesh.material.clone() as THREE.MeshStandardMaterial;
+        cloned.color.lerp(new THREE.Color(tintHex), 0.38);
+        mesh.material = cloned;
+      }
+    });
+    if (propKind && !holder.userData.propAdded) {
+      holder.userData.propAdded = true;
+      holder.add(createNpcAccessory(propKind));
+    }
+  }
+
   function swapLoadedModelIntoHolder(holder: THREE.Group, loaded: THREE.Group): void {
     const kept = holder.children.filter((ch) => ch.userData.keepOnSwap);
     holder.clear();
@@ -867,11 +974,16 @@ export async function createOpenWorld(
   scene.add(fountainWater);
   circles.push({ x: 0, z: 0, radius: 3.15, maxY: 4.8 });
 
-  // Tiger Cave Entrance Gate placeholder & Arch Jaw Colliders
-  tigerGateModel.position.set(62, getWorldGroundY(62, -16) - 0.55, -16);
+  // Open Walkable Lion Cave Horseshoe Archway + Overhead Carved Tiger Crest (Zero ground blocking!)
+  const caveEntranceArch = createHollowHorseshoeArch(12.2, 10.6, 3.8, carvedPBR, 0.64, 0.78);
+  caveEntranceArch.position.set(62, getWorldGroundY(62, -16), -16);
+  caveEntranceArch.rotation.y = Math.PI * 0.5;
+  scene.add(caveEntranceArch);
+
+  tigerGateModel.position.set(62.5, 7.6, -16);
   scene.add(tigerGateModel);
-  colliders.push({ minX: 58.5, maxX: 65.5, minZ: -26.5, maxZ: -19.8, maxY: 12.0 });
-  colliders.push({ minX: 58.5, maxX: 65.5, minZ: -12.2, maxZ: -5.5, maxY: 12.0 });
+  colliders.push({ minX: 60.2, maxX: 63.8, minZ: -22.8, maxZ: -20.0, maxY: 10.8 });
+  colliders.push({ minX: 60.2, maxX: 63.8, minZ: -12.0, maxZ: -9.2, maxY: 10.8 });
   const eyeLight = new THREE.PointLight(0x2cf2b5, 22, 24);
   eyeLight.position.set(57, 7.5, -16);
   scene.add(eyeLight);
@@ -989,30 +1101,38 @@ export async function createOpenWorld(
           genie.add(aura);
           genieAuraLight = aura;
         }),
-        loadEnvModel('cave_tiger_gate', 12.2, createFallbackTigerGate, -Math.PI / 2).then((m) =>
+        loadEnvModel('cave_tiger_gate', 6.0, createFallbackTigerGate, -Math.PI / 2).then((m) =>
           swapLoadedModelIntoHolder(tigerGateModel, m)
         ),
         ...stallHolders.map(async (sh) => {
           const stall = await loadEnvModel('bazaar_stall', 3.4, () => new THREE.Group(), sh.ry);
           swapLoadedModelIntoHolder(sh.holder, stall);
         }),
-        loadModelOrFallback('npc_merchant', 1.72, () => createAladdinMesh(false)).then((m) =>
-          swapLoadedModelIntoHolder(merchantNpc, m)
+        loadModelOrFallback('npc_merchant', 1.72, () => createAladdinMesh(false)).then((m) => {
+          swapLoadedModelIntoHolder(merchantNpc, m);
+          stylizeNpcInstance(merchantNpc, 0xd85c38, 'basket');
+        }),
+        loadModelOrFallback('npc_merchant', 1.74, () => createAladdinMesh(false)).then((m) => {
+          swapLoadedModelIntoHolder(bardNpc, m);
+          stylizeNpcInstance(bardNpc, 0x3b86c4, 'lute');
+        }),
+        ...(['npc_astronomer', 'npc_elder', 'npc_merchant', 'npc_astronomer', 'npc_merchant'] as const).map(
+          (archetype, idx) =>
+            loadModelOrFallback(archetype, citizenHeights[idx], () => createAladdinMesh(false)).then((m) => {
+              swapLoadedModelIntoHolder(citizenClones[idx], m);
+              const tints = [0x2a9d8f, 0xc87d32, 0x9b3b5a, 0x457b9d, 0x6a994e];
+              const props: NpcPropKind[] = ['lantern', 'staff', 'jug', 'scroll', 'basket'];
+              stylizeNpcInstance(citizenClones[idx], tints[idx], props[idx]);
+            })
         ),
-        loadModelOrFallback('npc_merchant', 1.74, () => createAladdinMesh(false)).then((m) =>
-          swapLoadedModelIntoHolder(bardNpc, m)
-        ),
-        ...citizenHeights.map((ch, idx) =>
-          loadModelOrFallback('npc_merchant', ch, () => createAladdinMesh(false)).then((m) =>
-            swapLoadedModelIntoHolder(citizenClones[idx], m)
-          )
-        ),
-        loadModelOrFallback('npc_elder', 1.74, () => createAladdinMesh(false)).then((m) =>
-          swapLoadedModelIntoHolder(weaverNpc, m)
-        ),
-        loadModelOrFallback('npc_elder', 1.75, () => createAladdinMesh(false)).then((m) =>
-          swapLoadedModelIntoHolder(ferrymanNpc, m)
-        )
+        loadModelOrFallback('npc_elder', 1.74, () => createAladdinMesh(false)).then((m) => {
+          swapLoadedModelIntoHolder(weaverNpc, m);
+          stylizeNpcInstance(weaverNpc, 0x2692a6, 'carpet');
+        }),
+        loadModelOrFallback('npc_elder', 1.75, () => createAladdinMesh(false)).then((m) => {
+          swapLoadedModelIntoHolder(ferrymanNpc, m);
+          stylizeNpcInstance(ferrymanNpc, 0x4f78b8, 'staff');
+        })
       ]);
       if (worldDisposed) return;
       await pauseBatch();
@@ -1140,24 +1260,24 @@ export async function createOpenWorld(
   ringProp.visible = false;
   scene.add(ringProp);
 
-  // Named Story/Side-Quest NPCs (stable holders upgraded seamlessly when Batch 1/2 finish)
+  // Named Story/Side-Quest NPCs positioned cleanly outside bazaar stalls & palm trunks
   bardNpc.position.set(4.6, 0, 4.2);
   bardNpc.rotation.y = -Math.PI * 0.65;
   bardNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(bardNpc);
 
-  merchantNpc.position.set(-9.2, 0, 8.5);
-  merchantNpc.rotation.y = Math.PI * 0.45;
+  merchantNpc.position.set(-7.6, 0, 6.8);
+  merchantNpc.rotation.y = Math.PI * 0.65;
   merchantNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(merchantNpc);
 
-  weaverNpc.position.set(9.2, 0, 8.5);
-  weaverNpc.rotation.y = -Math.PI * 0.45;
+  weaverNpc.position.set(7.6, 0, 6.8);
+  weaverNpc.rotation.y = -Math.PI * 0.65;
   weaverNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(weaverNpc);
 
-  ferrymanNpc.position.set(31, getWorldGroundY(31, 14.5), 14.5);
-  ferrymanNpc.rotation.y = -Math.PI * 0.55;
+  ferrymanNpc.position.set(32.5, getWorldGroundY(32.5, 19.5), 19.5);
+  ferrymanNpc.rotation.y = -Math.PI * 0.6;
   ferrymanNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(ferrymanNpc);
 
@@ -1192,7 +1312,8 @@ export async function createOpenWorld(
       wpIdx: 0,
       speed: 1.65,
       pauseTimer: 0,
-      roleState: 'walk'
+      roleState: 'look_around',
+      behaviorTimer: 2.4
     },
     {
       group: citizenClones[1],
@@ -1200,7 +1321,8 @@ export async function createOpenWorld(
       wpIdx: 0,
       speed: 1.5,
       pauseTimer: 1.2,
-      roleState: 'walk'
+      roleState: 'talk',
+      behaviorTimer: 3.1
     },
     {
       group: citizenClones[2],
@@ -1208,7 +1330,8 @@ export async function createOpenWorld(
       wpIdx: 0,
       speed: 1.4,
       pauseTimer: 0.6,
-      roleState: 'walk'
+      roleState: 'stretch',
+      behaviorTimer: 2.8
     },
     {
       group: citizenClones[3],
@@ -1216,7 +1339,8 @@ export async function createOpenWorld(
       wpIdx: 0,
       speed: 1.55,
       pauseTimer: 1.0,
-      roleState: 'walk'
+      roleState: 'look_around',
+      behaviorTimer: 3.5
     },
     {
       group: citizenClones[4],
@@ -1224,7 +1348,8 @@ export async function createOpenWorld(
       wpIdx: 0,
       speed: 1.6,
       pauseTimer: 0.4,
-      roleState: 'walk'
+      roleState: 'wave',
+      behaviorTimer: 2.9
     },
     {
       group: guard1,
@@ -1232,7 +1357,8 @@ export async function createOpenWorld(
       wpIdx: 0,
       speed: 1.5,
       pauseTimer: 0.9,
-      roleState: 'walk'
+      roleState: 'salute',
+      behaviorTimer: 3.2
     },
     {
       group: guard2,
@@ -1240,7 +1366,8 @@ export async function createOpenWorld(
       wpIdx: 0,
       speed: 1.5,
       pauseTimer: 0.9,
-      roleState: 'walk'
+      roleState: 'salute',
+      behaviorTimer: 3.6
     }
   ];
   const citizenCircles: CircleCollider[] = [];
@@ -1351,6 +1478,9 @@ export async function createOpenWorld(
   let windGateHintCooldown = 0;
   let palaceTruthRevealed = false;
   let finaleChoice: 'free_genie' | 'bless_city' | null = null;
+  let banditsDefeated = 0;
+  let sentinelsDefeated = 0;
+  let shadowBossDefeated = false;
   let startVoiceTimer = !ctx.state.useSavedGame ? 1.2 : -1;
 
   let rubProgress = 0;
@@ -1363,6 +1493,53 @@ export async function createOpenWorld(
   let carpetCruiseY = 8;
 
   colliders.push({ minX: 76.7, maxX: 81.3, minZ: -14.6, maxZ: -10.4, topY: 4.35 });
+
+  const physicsWorld: PhysicsWorld = {
+    bounds: { minX: -WORLD_BOUND, maxX: WORLD_BOUND, minZ: -WORLD_BOUND, maxZ: WORLD_BOUND },
+    colliders,
+    circles,
+    getGroundY: getWorldGroundY,
+    customClamp: (pos, radius) => {
+      if (pos.x > 66.2 && Math.abs(pos.z + 16) < 16.5 && pos.y < 13) {
+        // Keep entrance open corridor completely passable when challenge hasn't sealed the door
+        if (!caveChallengeActive && pos.x < 71.5 && Math.abs(pos.z + 16) < 5.0) return;
+        const windExitReady =
+          caveChallengeActive &&
+          caveActiveWish === 'wind' &&
+          caveRings[0].cleared &&
+          caveRings[1].cleared &&
+          pos.y >= 8.2 &&
+          Math.abs(pos.z + 16) < 4.8;
+        if (windExitReady && pos.x <= 68.5) return;
+        if (lightDoorOpen && pos.z <= -23.5) {
+          pos.x = THREE.MathUtils.clamp(pos.x, 68.5, 98.5);
+          pos.z = Math.max(pos.z, -30.8);
+          if (pos.x >= 81.8 && pos.x <= 89.2 && pos.z < -27.3) {
+            pos.z = -27.3;
+          }
+          return;
+        }
+
+        if (caveChallengeActive && pos.x < 67.8 + radius && Math.abs(pos.z + 16) < 5.0 && pos.y < 8.5) {
+          pos.x = 67.8 + radius;
+        }
+        const cx = 82;
+        const cz = -16;
+        const rx = 19.5 - radius;
+        const rz = 13.5 - radius;
+        const nx = (pos.x - cx) / rx;
+        const nz = (pos.z - cz) / rz;
+        const dSq = nx * nx + nz * nz;
+        if (dSq > 1) {
+          const d = Math.sqrt(dSq);
+          pos.x = cx + (nx / d) * rx;
+          pos.z = cz + (nz / d) * rz;
+        }
+      }
+    }
+  };
+
+  let combat!: CombatSystem;
 
   const questBeacon = new THREE.Mesh(
     new THREE.RingGeometry(1.1, 1.45, 24),
@@ -1409,11 +1586,12 @@ export async function createOpenWorld(
   }
 
   function syncCaveVisuals(): void {
-    caveSealDoor.position.y = caveChallengeActive ? 3.4 : 11.8;
+    caveSealDoor.visible = caveChallengeActive;
+    caveSealDoor.position.y = caveChallengeActive ? 3.4 : 15.0;
     const isWind = caveChallengeActive && caveActiveWish === 'wind';
     const isLight = caveChallengeActive && caveActiveWish === 'light';
     updraftGroup.visible = isWind;
-    caveSafetyLedge.visible = true;
+    caveSafetyLedge.visible = isWind;
     lampHaloRing.visible = lampCaveModel.visible;
     lampRimLight.intensity = lampCaveModel.visible ? 14 : 0;
     caveGodRay.visible = !caveChallengeActive;
@@ -1559,8 +1737,8 @@ export async function createOpenWorld(
         category: 'main',
         title: '沙海绿洲与摆渡老人',
         description: '沿着东侧大道前往绿洲边缘，向摆渡老人打听奇迹狮窟的入口。',
-        targetX: 31,
-        targetZ: 14.5,
+        targetX: 32.5,
+        targetZ: 19.5,
         current: ferrymanTalked || storyStage >= 2 ? 1 : 0,
         target: 1,
         completed: ferrymanTalked || storyStage >= 2,
@@ -1605,8 +1783,8 @@ export async function createOpenWorld(
       {
         id: 'm6_palace',
         category: 'main',
-        title: '白玉王宫智夺神灯',
-        description: '登上北方大理石王宫庭院，借助安眠药草放倒魔法师，重掌星夜神灯。',
+        title: '白玉王宫智夺或力克神灯',
+        description: '登上北方大理石王宫庭院，用安眠草智取，或用弯刀/拳脚/秘法正面击败魔导师暗影重掌神灯！',
         targetX: 0,
         targetZ: -61,
         current: magicianAsleep || storyStage >= 5 ? 1 : 0,
@@ -1645,8 +1823,8 @@ export async function createOpenWorld(
         description: saffronFound
           ? '已寻回番红花匣！回到集市西侧商摊交给香料商。'
           : '香料商遗落的宝箱落在绿洲码头北岸（x=41, z=6.5），快去开启取回吧。',
-        targetX: saffronFound ? -9.2 : 41,
-        targetZ: saffronFound ? 8.5 : 6.5,
+        targetX: saffronFound ? -7.6 : 41,
+        targetZ: saffronFound ? 6.8 : 6.5,
         current: spiceDelivered ? 2 : saffronFound ? 1 : 0,
         target: 2,
         completed: spiceDelivered,
@@ -1687,6 +1865,42 @@ export async function createOpenWorld(
         target: chestEntities.length,
         completed: openedCount >= chestEntities.length,
         rewardText: '+160 金币 · +140 EXP'
+      },
+      {
+        id: 's6_bandits',
+        category: 'side',
+        title: '【战斗支线】清剿绿洲沙盗',
+        description: '前往东方绿洲商道，用弯刀、格斗或秘法击败 3 名沙盗掠夺者，守护商旅平安。',
+        targetX: 40,
+        targetZ: 8,
+        current: Math.min(3, banditsDefeated),
+        target: 3,
+        completed: banditsDefeated >= 3,
+        rewardText: '+90 金币 · +85 EXP'
+      },
+      {
+        id: 's7_sentinels',
+        category: 'side',
+        title: '【战斗支线】击破黑曜石守卫',
+        description: '击败奇迹狮窟外域巡逻的 2 名黑曜石守卫，扫清通往东方秘境的威胁。',
+        targetX: 48,
+        targetZ: -16,
+        current: Math.min(2, sentinelsDefeated),
+        target: 2,
+        completed: sentinelsDefeated >= 2,
+        rewardText: '+110 金币 · +95 EXP'
+      },
+      {
+        id: 's8_shadow_boss',
+        category: 'side',
+        title: '【精英挑战】正面击败魔导师暗影',
+        description: '在白玉王宫庭院施展三大流派武艺正面击倒魔法师暗影分身！',
+        targetX: 0,
+        targetZ: -61,
+        current: shadowBossDefeated ? 1 : 0,
+        target: 1,
+        completed: shadowBossDefeated,
+        rewardText: '+180 金币 · 传奇勇者'
       }
     ];
   }
@@ -1743,7 +1957,11 @@ export async function createOpenWorld(
       muralDiscovered,
       cameraYaw: ctx.input.yaw,
       cameraPitch: ctx.input.pitch,
-      finaleChoice
+      finaleChoice,
+      combatMode: combat?.mode ?? 'scimitar',
+      banditsDefeated,
+      sentinelsDefeated,
+      shadowBossDefeated
     });
     if (!quiet) {
       ctx.audio.playChime(2);
@@ -1778,6 +1996,13 @@ export async function createOpenWorld(
     caveLightDone = Boolean(saved.caveLightDone);
     caveRewardClaimed = Boolean(saved.caveRewardClaimed);
     finaleChoice = saved.finaleChoice ?? null;
+    banditsDefeated = saved.banditsDefeated ?? 0;
+    sentinelsDefeated = saved.sentinelsDefeated ?? 0;
+    shadowBossDefeated = Boolean(saved.shadowBossDefeated);
+    if (combat && saved.combatMode) {
+      combat.mode = saved.combatMode;
+      combat.syncHandGearVisibility();
+    }
 
     if (typeof saved.worldHour === 'number') skyAtmo.setWorldHour(saved.worldHour);
     if (saved.playerPos) {
@@ -2070,6 +2295,10 @@ export async function createOpenWorld(
         maxRings: skyRings.length,
         gold,
         level: 1 + Math.floor(exp / 100),
+        hp: Math.round(combat?.playerHp ?? 100),
+        maxHp: combat?.playerMaxHp ?? 100,
+        combatMode: combat?.mode ?? 'scimitar',
+        activeBoss: combat?.getClosestActiveBoss() ?? null,
         hasRing,
         hasLamp,
         hasHerb,
@@ -2301,6 +2530,7 @@ export async function createOpenWorld(
         hasCape = true;
         ctx.state.hasRoyalOutfit = true;
         ctx.audio.playSummon();
+        ctx.audio.playVoice('genie_wish_cape', '披风已系于双肩！微风掠过时它会随你的身姿起舞！');
         ctx.ui.showSubtitle('“披风已系于双肩！微风掠过时它会随你的身姿起舞。”', 3500);
       } else {
         wishDoneCarpet = true;
@@ -2310,6 +2540,7 @@ export async function createOpenWorld(
         flying = true;
         carpetCruiseY = Math.max(aladdin.position.y + 2.2, 6);
         ctx.audio.playSummon();
+        ctx.audio.playVoice('genie_wish_carpet', '波斯飞毯已认你为主人！点击右下角飞毯图标可随时起降！');
         ctx.ui.showSubtitle('“波斯飞毯已认你为主人！点击右下角飞毯图标可随时起降。”', 3600);
       }
       syncPlayerEquipment();
@@ -2349,13 +2580,11 @@ export async function createOpenWorld(
       onTrigger: () => {
         interactAnimTimer = 0.6;
         ctx.audio.playChime(1.8);
-        ctx.audio.playVoice('npc_bard');
-        ctx.ui.showSubtitle(
-          fountainWished
-            ? '阿米尔：“喷泉的星愿已传遍阿格拉巴的夜风，谢谢你！”'
-            : '阿米尔：“听说向中央土耳其蓝喷泉许愿，天上的飞鸟与商旅都会得到祝福，快去试试吧！”',
-          3600
-        );
+        const msg = fountainWished
+          ? '阿米尔：“喷泉的星愿已传遍阿格拉巴的夜风，谢谢你！”'
+          : '阿米尔：“听说向中央土耳其蓝喷泉许愿，天上的飞鸟与商旅都会得到祝福，快去试试吧！”';
+        ctx.audio.playVoice(fountainWished ? 'npc_bard_done' : 'npc_bard', msg);
+        ctx.ui.showSubtitle(msg, 3600);
       }
     },
     {
@@ -2369,21 +2598,21 @@ export async function createOpenWorld(
       enabled: () => true,
       onTrigger: () => {
         interactAnimTimer = 0.65;
-        ctx.audio.playVoice('npc_merchant');
         if (saffronFound && !spiceDelivered) {
           spiceDelivered = true;
           grantReward(90, 70);
           saveNow();
           ctx.audio.playSummon();
-          ctx.ui.showSubtitle('香料商：“太感谢了！这匣珍贵番红花差点随沙暴流走！（+90金币 / +70 EXP）”', 3800);
+          const msg = '香料商：“太感谢了！这匣珍贵番红花差点随沙暴流走！（+90金币 / +70 EXP）”';
+          ctx.audio.playVoice('npc_merchant_thanks', msg);
+          ctx.ui.showSubtitle(msg, 3800);
         } else {
           ctx.audio.playChime(1.6);
-          ctx.ui.showSubtitle(
-            spiceDelivered
-              ? '香料商：“西摊的【星夜安眠草】随时为你备好，祝你顺利取回神灯！”'
-              : '香料商：“我那盒番红花被装进铜箱落在东南绿洲码头北岸了（x=41, z=6.5），帮我找回重重有赏！”',
-            3800
-          );
+          const msg = spiceDelivered
+            ? '香料商：“西摊的【星夜安眠草】随时为你备好，祝你顺利取回神灯！”'
+            : '香料商：“我那盒番红花被装进铜箱落在东南绿洲码头北岸了（x=41, z=6.5），帮我找回重重有赏！”';
+          ctx.audio.playVoice(spiceDelivered ? 'npc_merchant_done' : 'npc_merchant', msg);
+          ctx.ui.showSubtitle(msg, 3800);
         }
       }
     },
@@ -2398,13 +2627,11 @@ export async function createOpenWorld(
         interactAnimTimer = 0.6;
         weaverTalked = true;
         ctx.audio.playChime(2.1);
-        ctx.audio.playVoice('npc_weaver');
-        ctx.ui.showSubtitle(
-          hasCarpet
-            ? `哈桑：“你驾驭魔毯穿过 ${ringsCleared}/6 道云霄光环的英姿真令人赞叹！”`
-            : '哈桑：“传说奇迹狮窟里的神灯守护着千年飞毯，只有勇敢向灯神许愿的人才能驾驭它。”',
-          3600
-        );
+        const msg = hasCarpet
+          ? `哈桑：“你驾驭魔毯穿过 ${ringsCleared}/6 道云霄光环的英姿真令人赞叹！”`
+          : '哈桑：“传说奇迹狮窟里的神灯守护着千年飞毯，只有勇敢向灯神许愿的人才能驾驭它。”';
+        ctx.audio.playVoice(hasCarpet ? 'npc_weaver_carpet' : 'npc_weaver', msg);
+        ctx.ui.showSubtitle(msg, 3600);
       }
     },
     {
@@ -2422,8 +2649,9 @@ export async function createOpenWorld(
           saveNow();
         }
         ctx.audio.playChime(1.9);
-        ctx.audio.playVoice('npc_ferryman');
-        ctx.ui.showSubtitle('摆渡老人：“往东北走就是巨狮石门，石门落下时别慌，洞里藏着风和光两条生路！”', 4200);
+        const msg = '摆渡老人：“往东北走就是巨狮石门，石门落下时别慌，洞里藏着风和光两条生路！”';
+        ctx.audio.playVoice('npc_ferryman', msg);
+        ctx.ui.showSubtitle(msg, 4200);
       }
     },
     {
@@ -2437,10 +2665,53 @@ export async function createOpenWorld(
         interactAnimTimer = 0.6;
         astronomerTalked = true;
         ctx.audio.playChime(2.4);
-        ctx.audio.playVoice('npc_astronomer');
-        ctx.ui.showSubtitle(`天文学家莱拉：“此刻天色正值【${skyAtmo.getTimeLabel()}】，日夜星辰都在阿格拉巴上空流转。”`, 3800);
+        const msg = `天文学家莱拉：“此刻天色正值【${skyAtmo.getTimeLabel()}】，日夜星辰都在阿格拉巴上空流转。”`;
+        ctx.audio.playVoice(skyAtmo.getClockPhase() === 'night' ? 'npc_astronomer_night' : 'npc_astronomer', msg);
+        ctx.ui.showSubtitle(msg, 3800);
       }
     },
+    ...[guard1, guard2].map((g, gi) => ({
+      id: `npc_guard_${gi + 1}`,
+      label: `与王宫卫士${gi === 0 ? '塔里克' : '卡里姆'}交谈`,
+      get pos() {
+        return g.position;
+      },
+      radius: 3.6,
+      mesh: g,
+      enabled: () => true,
+      onTrigger: () => {
+        interactAnimTimer = 0.5;
+        ctx.audio.playChime(1.4);
+        const msg =
+          gi === 0
+            ? '王宫卫士：“王宫戒备森严，只有真正的勇者才配踏上白玉阶梯！”'
+            : '王宫卫士：“听闻绿洲商道近来有沙盗出没，出门多加小心！”';
+        ctx.audio.playVoice(gi === 0 ? 'npc_guard_1' : 'npc_guard_2', msg);
+        ctx.ui.showSubtitle(msg, 3400);
+      }
+    })),
+    ...citizenClones.map((c, ci) => ({
+      id: `npc_citizen_${ci + 1}`,
+      label: '与城邦居民闲聊',
+      get pos() {
+        return c.position;
+      },
+      radius: 3.4,
+      mesh: c,
+      enabled: () => true,
+      onTrigger: () => {
+        interactAnimTimer = 0.5;
+        ctx.audio.playChime(1.7);
+        const lines: Array<[string, string]> = [
+          ['npc_citizen_1', '阿格拉巴居民：“阿格拉巴的傍晚最迷人了，集市的香料飘香十里！”'],
+          ['npc_citizen_2', '阿格拉巴居民：“广场喷泉的水花清凉极了，许个愿或许真会灵验呢。”'],
+          ['npc_citizen_3', '阿格拉巴居民：“城外绿洲藏着闪烁的星辉碎片，骑飞毯时别忘了抬头看看！”']
+        ];
+        const [vid, msg] = lines[ci % lines.length];
+        ctx.audio.playVoice(vid, msg);
+        ctx.ui.showSubtitle(msg, 3400);
+      }
+    })),
     ...chestSpots.map(([cx, cz], idx) => ({
       id: `prop_chest_${idx}`,
       label: idx === 3 ? '开启绿洲码头宝箱' : `开启秘宝铜箱 #${idx + 1}`,
@@ -2459,9 +2730,13 @@ export async function createOpenWorld(
         ctx.audio.playSummon();
         if (idx === 3) {
           saffronFound = true;
-          ctx.ui.showSubtitle('开启绿洲宝箱，获得 +40 金币并找回了香料商遗落的【番红花香料匣】！', 4000);
+          const msg = '开启绿洲宝箱，获得 +40 金币并找回了香料商遗落的【番红花香料匣】！';
+          ctx.audio.playVoice('aladdin_chest', msg);
+          ctx.ui.showSubtitle(msg, 4000);
         } else {
-          ctx.ui.showSubtitle('打开秘宝铜箱！获得 +40 金币、+35 EXP！', 2800);
+          const msg = '打开秘宝铜箱！获得 +40 金币、+35 EXP！';
+          ctx.audio.playVoice('aladdin_chest', msg);
+          ctx.ui.showSubtitle(msg, 2800);
         }
         saveNow();
       }
@@ -2478,14 +2753,19 @@ export async function createOpenWorld(
       onTrigger: () => {
         interactAnimTimer = 0.65;
         ctx.audio.playChime(3);
+        combat.healFull();
         skyAtmo.spawnDust(0, 2.4, 0, 14, true);
         if (!fountainWished) {
           fountainWished = true;
           grantReward(45, 40);
           saveNow();
-          ctx.ui.showSubtitle('✦ 喷泉星愿达成！水光映出星河，获得 +45 金币、+40 EXP！', 3400);
+          const msg = '✦ 喷泉星愿达成！水光映出星河，生命已恢复满格，获得 +45 金币、+40 EXP！';
+          ctx.audio.playVoice('aladdin_fountain', msg);
+          ctx.ui.showSubtitle(msg, 3400);
         } else {
-          ctx.ui.showSubtitle('喷泉水光荡漾，清凉的水汽映出整座城邦的星河倒影。', 2600);
+          const msg = '喷泉水光荡漾，清凉的水汽映出整座城邦的星河倒影（生命已恢复满格）。';
+          ctx.audio.playVoice('aladdin_fountain', msg);
+          ctx.ui.showSubtitle(msg, 2600);
         }
       }
     },
@@ -2502,7 +2782,9 @@ export async function createOpenWorld(
         grantReward(30, 35);
         saveNow();
         ctx.audio.playChime(1.5);
-        ctx.ui.showSubtitle('你从香料商摊挑出了带着淡淡紫罗兰香气的【星夜安眠草】！', 3200);
+        const msg = '你从香料商摊挑出了带着淡淡紫罗兰香气的【星夜安眠草】！';
+        ctx.audio.playVoice('aladdin_herb', msg);
+        ctx.ui.showSubtitle(msg, 3200);
       }
     },
     {
@@ -2571,7 +2853,9 @@ export async function createOpenWorld(
           ctx.audio.playMirrorLock();
           skyAtmo.spawnDust(78.0, 1.8, -9.8, 12, true);
           saveNow(true);
-          ctx.ui.showSubtitle('✦ 古镜 #1 光束锁定命中东北第二面铜镜！再去转动古镜 #2！', 3400);
+          const msg = '✦ 古镜 #1 光束锁定命中东北第二面铜镜！再去转动古镜 #2！';
+          ctx.audio.playVoice('aladdin_mirror1_lock', msg);
+          ctx.ui.showSubtitle(msg, 3400);
         } else {
           ctx.audio.playChime(1.4);
           ctx.ui.showSubtitle(`转动青铜古镜 #1（还差 ${(2 - mirror1Step + 8) % 8} 次锁定目标）`, 2200);
@@ -2602,7 +2886,9 @@ export async function createOpenWorld(
           ctx.audio.playMirrorLock();
           skyAtmo.spawnDust(95.5, 2.4, -22.5, 22, true);
           saveNow(true);
-          ctx.ui.showSubtitle('✦ 月牙符文被光束点燃！顺着发光石阶去看壁画并从西侧金色暗门出去！', 4600);
+          const msg = '✦ 月牙符文被光束点燃！顺着发光石阶去看壁画并从西侧金色暗门出去！';
+          ctx.audio.playVoice('aladdin_mirror2_lock', msg);
+          ctx.ui.showSubtitle(msg, 4600);
         } else {
           ctx.audio.playChime(1.6);
           ctx.ui.showSubtitle(`转动青铜古镜 #2（还差 ${(2 - mirror2Step + 8) % 8} 次锁定东北月牙石壁）`, 2200);
@@ -2678,7 +2964,9 @@ export async function createOpenWorld(
         ctx.audio.playSummon();
         skyAtmo.setMood('dawn');
         saveNow();
-        ctx.ui.showSubtitle('✦ 借风奇袭成功！你从高窗悄然滑入藏宝殿背身夺回了神灯！去北方露台见公主吧！', 4400);
+        const msg = '✦ 借风奇袭成功！你从高窗悄然滑入藏宝殿背身夺回了神灯！去北方露台见公主吧！';
+        ctx.audio.playVoice('aladdin_palace_stealth', msg);
+        ctx.ui.showSubtitle(msg, 4400);
       }
     },
     {
@@ -2697,7 +2985,9 @@ export async function createOpenWorld(
           syncCaveVisuals();
           ctx.audio.playMirrorLock();
           skyAtmo.spawnDust(0, 4.0, -67, 16, true);
-          ctx.ui.showSubtitle('✦ 星光映出了风铃同源的青蓝灵韵！中央那盏才是真神灯，再次互动即可夺回！', 3800);
+          const msg = '✦ 星光映出了风铃同源的青蓝灵韵！中央那盏才是真神灯，再次互动即可夺回！';
+          ctx.audio.playVoice('aladdin_palace_reveal', msg);
+          ctx.ui.showSubtitle(msg, 3800);
         } else {
           magicianAsleep = true;
           storyStage = 5;
@@ -2706,7 +2996,9 @@ export async function createOpenWorld(
           ctx.audio.playSummon();
           skyAtmo.setMood('dawn');
           saveNow();
-          ctx.ui.showSubtitle('✦ 智辨真灯成功！魔法师大惊失措溃退，破晓照亮王宫，快去北方露台与公主相会！', 4400);
+          const msg = '✦ 智辨真灯成功！魔法师大惊失措溃退，破晓照亮王宫，快去北方露台与公主相会！';
+          ctx.audio.playVoice('aladdin_palace_win', msg);
+          ctx.ui.showSubtitle(msg, 4400);
         }
       }
     },
@@ -2915,53 +3207,63 @@ export async function createOpenWorld(
     }
   }
 
-  const physicsWorld: PhysicsWorld = {
-    bounds: { minX: -WORLD_BOUND, maxX: WORLD_BOUND, minZ: -WORLD_BOUND, maxZ: WORLD_BOUND },
-    colliders,
-    circles,
-    getGroundY: getWorldGroundY,
-    customClamp: (pos, radius) => {
-      if (pos.x > 65.5 && pos.y < 13) {
-        // When sealed door is closed during challenge, block normal walk exit except High Window (Wind, after 2/2 rings) & Secret Door (Light)
-        if (!caveChallengeActive && pos.x < 70.5 && Math.abs(pos.z + 16) < 4.2) return;
-        const windExitReady =
-          caveChallengeActive &&
-          caveActiveWish === 'wind' &&
-          caveRings[0].cleared &&
-          caveRings[1].cleared &&
-          pos.y >= 8.2 &&
-          Math.abs(pos.z + 16) < 4.8;
-        if (windExitReady && pos.x <= 68.5) return;
-        if (lightDoorOpen && pos.z <= -23.5) {
-          pos.x = THREE.MathUtils.clamp(pos.x, 68.5, 98.5);
-          pos.z = Math.max(pos.z, -30.8);
-          if (pos.x >= 81.8 && pos.x <= 89.2 && pos.z < -27.3) {
-            pos.z = -27.3;
-          }
-          return;
-        }
-
-        if (caveChallengeActive && pos.x < 67.8 + radius && Math.abs(pos.z + 16) < 5.0 && pos.y < 8.5) {
-          pos.x = 67.8 + radius;
-        }
-        const cx = 82;
-        const cz = -16;
-        const rx = 19.5 - radius;
-        const rz = 13.5 - radius;
-        const nx = (pos.x - cx) / rx;
-        const nz = (pos.z - cz) / rz;
-        const dSq = nx * nx + nz * nz;
-        if (dSq > 1) {
-          const d = Math.sqrt(dSq);
-          pos.x = cx + (nx / d) * rx;
-          pos.z = cz + (nz / d) * rz;
-        }
+  combat = new CombatSystem(scene, aladdin, body, {
+    getWorldGroundY,
+    physicsWorld,
+    audio: ctx.audio,
+    skyAtmo,
+    showSubtitle: (text, ms) => ctx.ui.showSubtitle(text, ms),
+    grantReward,
+    onPlayerHurtUI: () => ctx.ui.flashDamage?.(),
+    onPlayerDefeated: () => {
+      flying = false;
+      aladdin.position.set(0, 0.15, 10);
+      aladdin.rotation.y = Math.PI;
+      body.vx = body.vy = body.vz = 0;
+      alignBehindPlayerCamera();
+      syncPlayerEquipment();
+      ctx.ui.showSubtitle('✦ 体力不支，守护魔戒将你安全送回集市喷泉！休整后再次迎战吧！', 3600);
+    },
+    onEnemyDefeated: (arch: EnemyArchetype) => {
+      if (arch === 'bandit') {
+        banditsDefeated += 1;
+        ctx.ui.showSubtitle(`✦ 击败沙盗！(${Math.min(3, banditsDefeated)}/3 · +25金币 +22 EXP)`, 2400);
+      } else if (arch === 'sentinel') {
+        sentinelsDefeated += 1;
+        ctx.ui.showSubtitle(`✦ 击破黑曜石守卫！(${Math.min(2, sentinelsDefeated)}/2 · +40金币 +35 EXP)`, 2400);
+      } else if (arch === 'shadow_boss') {
+        shadowBossDefeated = true;
+        magicianAsleep = true;
+        storyStage = Math.max(storyStage, 5);
+        hasLamp = true;
+        skyAtmo.setMood('dawn');
+        syncPlayerEquipment();
+        ctx.ui.showSubtitle('✦ 正面击败魔导师暗影！破晓晨曦照亮白玉王宫，神灯重回掌心！', 4600);
       }
+      saveNow();
+      updateUI(lastElapsed);
     }
-  };
+  });
+  combat.setShadowBossEnabledCheck(() => storyStage >= 3 && !magicianAsleep);
+  combat.spawnInitialEnemies();
 
   (window as unknown as { __aladdinDebug?: unknown }).__aladdinDebug = {
     getPlayerPos: () => ({ x: aladdin.position.x, y: aladdin.position.y, z: aladdin.position.z }),
+    getBodyState: () => ({
+      grounded: body.grounded,
+      vy: body.vy,
+      speed: body.speed,
+      hp: combat.playerHp,
+      combatMode: combat.mode
+    }),
+    getEnemies: () => combat.getEnemySnapshots(),
+    getNpcPositions: () => ({
+      merchant: { x: merchantNpc.position.x, y: merchantNpc.position.y, z: merchantNpc.position.z },
+      weaver: { x: weaverNpc.position.x, y: weaverNpc.position.y, z: weaverNpc.position.z },
+      ferryman: { x: ferrymanNpc.position.x, y: ferrymanNpc.position.y, z: ferrymanNpc.position.z },
+      bard: { x: bardNpc.position.x, y: bardNpc.position.y, z: bardNpc.position.z },
+      astronomer: { x: astronomerNpc.position.x, y: astronomerNpc.position.y, z: astronomerNpc.position.z }
+    }),
     getCameraState: () => ({
       cameraYaw: ctx.input.yaw,
       cameraPitch: ctx.input.pitch,
@@ -3044,6 +3346,11 @@ export async function createOpenWorld(
       caveRewardClaimed,
       storyStage,
       gold,
+      hp: Math.round(combat.playerHp),
+      combatMode: combat.mode,
+      banditsDefeated,
+      sentinelsDefeated,
+      shadowBossDefeated,
       hasLamp,
       hasCarpet,
       flying,
@@ -3105,6 +3412,11 @@ export async function createOpenWorld(
       syncPlayerEquipment();
       saveNow();
     },
+    triggerAttack: () => {
+      if (sittingOnBench || rubModeActive || flying) return;
+      combat.triggerAttack();
+    },
+    cycleCombatMode: (modeIndex?: number) => combat.cycleMode(modeIndex),
     cycleMood: (): TimeMood => {
       const order: TimeMood[] = ['dusk', 'night', 'dawn'];
       const next = order[(order.indexOf(skyAtmo.getMood()) + 1) % order.length];
@@ -3237,19 +3549,20 @@ export async function createOpenWorld(
             body.vz *= Math.exp(-5 * dt);
           }
 
-          if (ctx.input.consumeJump() || ctx.input.ascendHeld) {
-            carpetCruiseY += dt * 7.5;
-          }
-          if (ctx.input.descendHeld) {
-            carpetCruiseY -= dt * 7.5;
+          const wantAscend = ctx.input.consumeJump() || ctx.input.ascendHeld;
+          const wantDescend = ctx.input.descendHeld;
+          if (wantAscend && !wantDescend) {
+            carpetCruiseY = Math.max(carpetCruiseY, aladdin.position.y) + dt * 9.0;
+          } else if (wantDescend && !wantAscend) {
+            carpetCruiseY = Math.min(carpetCruiseY, aladdin.position.y) - dt * 9.0;
           }
 
           aladdin.position.x = THREE.MathUtils.clamp(aladdin.position.x + body.vx * dt, -WORLD_BOUND, WORLD_BOUND);
           aladdin.position.z = THREE.MathUtils.clamp(aladdin.position.z + body.vz * dt, -WORLD_BOUND, WORLD_BOUND);
           resolveHorizontalCollisions(aladdin.position, 0.85, physicsWorld, false);
-          const minY = getWorldGroundY(aladdin.position.x, aladdin.position.z) + 1.25;
+          const minY = getWorldGroundY(aladdin.position.x, aladdin.position.z) + 0.65;
           carpetCruiseY = THREE.MathUtils.clamp(carpetCruiseY, minY, 34);
-          aladdin.position.y += (carpetCruiseY + Math.sin(elapsed * 2.5) * 0.16 - aladdin.position.y) * Math.min(1, dt * 6);
+          aladdin.position.y += (carpetCruiseY + Math.sin(elapsed * 2.5) * 0.14 - aladdin.position.y) * Math.min(1, dt * 10);
           horizSpeed = Math.hypot(body.vx, body.vz);
           animateMagicCarpet(playerCarpet, elapsed, 1 + horizSpeed * 0.08);
         } else {
@@ -3278,7 +3591,9 @@ export async function createOpenWorld(
             saveNow(true);
             ctx.audio.playChime(3.2);
             skyAtmo.spawnDust(caveRings[0].pos.x, caveRings[0].pos.y, caveRings[0].pos.z, 16, true);
-            ctx.ui.showSubtitle('✦ 已穿过第 1/2 道气流光环！继续飞向西北高空的第 2 道光环！', 3000);
+            const msg = '✦ 已穿过第 1/2 道气流光环！继续飞向西北高空的第 2 道光环！';
+            ctx.audio.playVoice('aladdin_wind_ring1', msg);
+            ctx.ui.showSubtitle(msg, 3000);
           }
         } else if (!caveRings[1].cleared) {
           caveRings[1].mesh.rotation.z = elapsed * 1.1;
@@ -3291,7 +3606,9 @@ export async function createOpenWorld(
             saveNow(true);
             ctx.audio.playSummon();
             skyAtmo.spawnDust(caveRings[1].pos.x, caveRings[1].pos.y, caveRings[1].pos.z, 18, true);
-            ctx.ui.showSubtitle('✦ 已穿过全部 2/2 道光环！狮首高窗风幕已开，飞出洞窟吧！', 3400);
+            const msg = '✦ 已穿过全部 2/2 道光环！狮首高窗风幕已开，飞出洞窟吧！';
+            ctx.audio.playVoice('aladdin_wind_ring2', msg);
+            ctx.ui.showSubtitle(msg, 3400);
           }
         }
 
@@ -3359,10 +3676,25 @@ export async function createOpenWorld(
         }
       }
 
-      // Determine Aladdin's Zelda-style Multi-Phase Locomotion State
+      // Combat Mode Switching, Attack Inputs, & Bazaar Fountain Healing Aura
+      const swMode = ctx.input.consumeSwitchCombatMode();
+      if (swMode !== null) {
+        combat.cycleMode(swMode === 'next' ? undefined : swMode);
+      }
+      if (ctx.input.consumeAttack() && !sittingOnBench && !rubModeActive && !flying) {
+        combat.triggerAttack();
+      }
+      if (Math.hypot(aladdin.position.x, aladdin.position.z) < 5.5 && combat.playerHp < combat.playerMaxHp) {
+        combat.healFull();
+      }
+      combat.update(dt, elapsed, sittingOnBench || rubModeActive || caveChallengeActive || aladdin.position.y > 4.5);
+
+      // Determine Aladdin's Zelda-style Multi-Phase Locomotion & Combat State
       if (interactAnimTimer > 0) interactAnimTimer -= dt;
+      const combatAnim = combat.getActiveAnimOverride();
       let aladdinState: AnimState = 'idle';
       if (sittingOnBench || flying) aladdinState = 'sit';
+      else if (combatAnim) aladdinState = combatAnim.state;
       else if (interactAnimTimer > 0) aladdinState = 'interact';
       else if (!body.grounded) aladdinState = body.vy > 1.4 ? 'jump' : 'fall';
       else if (body.pivotTimer > 0) aladdinState = 'pivot';
@@ -3381,6 +3713,7 @@ export async function createOpenWorld(
         pivotDir: body.pivotDir,
         landTimer: body.landTimer,
         landImpact: body.landImpact,
+        attackProgress: combatAnim?.progress,
         elapsed,
         dt,
         flying,
@@ -3391,7 +3724,31 @@ export async function createOpenWorld(
         }
       });
 
-      // Animate NPCs across the world with distance-based bone LOD throttling
+      // Animate Named & Strolling NPCs with randomized organic gestures & player-aware facing
+      const NPC_LIVING_CYCLE: AnimState[] = ['idle', 'look_around', 'talk', 'wave', 'stretch', 'salute'];
+      const animateLivingNpc = (
+        npc: THREE.Group,
+        baseRot: number,
+        slot: number,
+        phaseOffset: number,
+        forcedState?: AnimState
+      ) => {
+        const dxP = aladdin.position.x - npc.position.x;
+        const dzP = aladdin.position.z - npc.position.z;
+        const distSq = dxP * dxP + dzP * dzP;
+        if (distSq < 5.2 * 5.2) {
+          const facePlayer = Math.atan2(dxP, dzP);
+          const diff = Math.atan2(Math.sin(facePlayer - npc.rotation.y), Math.cos(facePlayer - npc.rotation.y));
+          npc.rotation.y += diff * Math.min(1, dt * 4.5);
+        } else {
+          const diff = Math.atan2(Math.sin(baseRot - npc.rotation.y), Math.cos(baseRot - npc.rotation.y));
+          npc.rotation.y += diff * Math.min(1, dt * 2.0);
+        }
+        const bucket = Math.floor((elapsed + phaseOffset) / 4.2 + slot * 1.7) % NPC_LIVING_CYCLE.length;
+        const picked = forcedState ?? (distSq < 4.5 * 4.5 ? 'talk' : NPC_LIVING_CYCLE[bucket]);
+        animateNpcWithLod(npc, { state: picked, speed: 0, elapsed: elapsed + phaseOffset, dt }, slot);
+      };
+
       animateNpcWithLod(
         princess,
         {
@@ -3415,11 +3772,11 @@ export async function createOpenWorld(
       if (genie.visible) {
         animateNpcWithLod(genie, { state: 'wave', speed: 0, elapsed, dt }, 2);
       }
-      animateNpcWithLod(bardNpc, { state: 'wave', speed: 0, elapsed: elapsed + 1.1, dt }, 0);
-      animateNpcWithLod(merchantNpc, { state: 'idle', speed: 0, elapsed: elapsed + 2.3, dt }, 1);
-      animateNpcWithLod(weaverNpc, { state: 'idle', speed: 0, elapsed: elapsed + 3.7, dt }, 2);
-      animateNpcWithLod(ferrymanNpc, { state: 'idle', speed: 0, elapsed: elapsed + 0.6, dt }, 0);
-      animateNpcWithLod(astronomerNpc, { state: 'idle', speed: 0, elapsed: elapsed + 1.9, dt }, 1);
+      animateLivingNpc(bardNpc, -Math.PI * 0.65, 0, 1.1);
+      animateLivingNpc(merchantNpc, Math.PI * 0.65, 1, 2.3);
+      animateLivingNpc(weaverNpc, -Math.PI * 0.65, 2, 3.7);
+      animateLivingNpc(ferrymanNpc, -Math.PI * 0.6, 0, 0.6);
+      animateLivingNpc(astronomerNpc, Math.PI * 0.35, 1, 1.9);
       if (rooftopCarpet.visible) animateMagicCarpet(rooftopCarpet, elapsed, 0.7);
       if (lampCaveModel.visible) lampCaveModel.rotation.y = elapsed * 0.7;
 
@@ -3435,7 +3792,12 @@ export async function createOpenWorld(
         const c = citizens[i];
         if (c.pauseTimer > 0) {
           c.pauseTimer -= dt;
-          animateNpcWithLod(c.group, { state: 'idle', speed: 0, elapsed, dt }, i);
+          c.behaviorTimer -= dt;
+          if (c.behaviorTimer <= 0) {
+            c.behaviorTimer = 2.4 + Math.random() * 2.5;
+            c.roleState = NPC_LIVING_CYCLE[Math.floor(Math.random() * NPC_LIVING_CYCLE.length)];
+          }
+          animateNpcWithLod(c.group, { state: c.roleState, speed: 0, elapsed: elapsed + i * 0.9, dt }, i);
           continue;
         }
         const wp = c.waypoints[c.wpIdx];
@@ -3444,8 +3806,9 @@ export async function createOpenWorld(
         const dist = Math.hypot(dx, dz);
         if (dist < 0.7) {
           c.wpIdx = (c.wpIdx + 1) % c.waypoints.length;
-          c.pauseTimer = 1.6;
-          animateNpcWithLod(c.group, { state: 'idle', speed: 0, elapsed, dt }, i);
+          c.pauseTimer = 2.0 + ((i * 7) % 3) * 0.8;
+          c.roleState = NPC_LIVING_CYCLE[(Math.floor(elapsed) + i) % NPC_LIVING_CYCLE.length];
+          animateNpcWithLod(c.group, { state: c.roleState, speed: 0, elapsed: elapsed + i * 0.9, dt }, i);
         } else {
           const step = Math.min(dist, c.speed * dt);
           c.group.position.x += (dx / dist) * step;

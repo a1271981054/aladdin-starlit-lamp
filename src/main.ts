@@ -94,13 +94,29 @@ const invRings = document.getElementById('inv-rings')!;
 const chipLamp = document.getElementById('chip-lamp')!;
 const chipRing = document.getElementById('chip-ring')!;
 
+const joyTouchZone = document.getElementById('joy-touch-zone')!;
 const touchJoystick = document.getElementById('touch-joystick')!;
 const joyKnob = document.getElementById('joy-knob') as HTMLImageElement;
+const damageFlash = document.getElementById('damage-flash')!;
+const hudHpFill = document.getElementById('hud-hp-fill')!;
+const hudHpText = document.getElementById('hud-hp-text')!;
+const hudBossBar = document.getElementById('hud-boss-bar')!;
+const hudBossName = document.getElementById('hud-boss-name')!;
+const hudBossHpText = document.getElementById('hud-boss-hp-text')!;
+const hudBossFill = document.getElementById('hud-boss-fill')!;
 const staminaWheel = document.getElementById('stamina-wheel')!;
 const staminaArc = document.getElementById('stamina-arc') as unknown as SVGCircleElement;
+const btnCombatMode = document.getElementById('btn-combat-mode')!;
+const combatModeBadge = document.getElementById('combat-mode-badge')!;
+const btnTouchDescend = document.getElementById('btn-touch-descend')!;
 const btnTouchSprint = document.getElementById('btn-touch-sprint')!;
 const btnTouchCarpet = document.getElementById('btn-touch-carpet')!;
+const tagTouchCarpet = document.getElementById('tag-touch-carpet')!;
+const btnTouchAttack = document.getElementById('btn-touch-attack')!;
+const btnAttackImg = document.getElementById('btn-attack-img') as HTMLImageElement;
+const tagTouchAttack = document.getElementById('tag-touch-attack')!;
 const btnTouchJump = document.getElementById('btn-touch-jump')!;
+const tagTouchJump = document.getElementById('tag-touch-jump')!;
 const btnTouchInteract = document.getElementById('btn-touch-interact')!;
 
 const questBoardModal = document.getElementById('quest-board-modal')!;
@@ -314,7 +330,41 @@ const ui: GameUI = {
     invRings.textContent = `${inv.ringsCleared}/${inv.maxRings}`;
     chipLamp.classList.toggle('locked', !inv.hasLamp);
     chipRing.classList.toggle('locked', !inv.hasRing);
+
+    const hpPct = Math.max(0, Math.min(100, (inv.hp / Math.max(1, inv.maxHp)) * 100));
+    hudHpFill.style.width = `${hpPct.toFixed(1)}%`;
+    hudHpText.textContent = `${inv.hp}/${inv.maxHp}`;
+    hudHpFill.classList.toggle('low', hpPct < 35);
+
+    if (inv.activeBoss) {
+      hudBossBar.classList.remove('hidden');
+      hudBossName.textContent = inv.activeBoss.name;
+      hudBossHpText.textContent = `${Math.round(inv.activeBoss.hp)}/${inv.activeBoss.maxHp}`;
+      const bpct = Math.max(0, Math.min(100, (inv.activeBoss.hp / Math.max(1, inv.activeBoss.maxHp)) * 100));
+      hudBossFill.style.width = `${bpct.toFixed(1)}%`;
+    } else {
+      hudBossBar.classList.add('hidden');
+    }
+
     btnTouchCarpet.classList.toggle('active', inv.flying);
+    tagTouchCarpet.textContent = inv.flying ? '降落' : '飞毯';
+    tagTouchJump.textContent = inv.flying ? '上升' : '跳跃';
+    btnTouchDescend.classList.toggle('hidden', !inv.flying);
+    btnTouchAttack.classList.toggle('hidden', inv.flying);
+    btnCombatMode.classList.toggle('hidden', inv.flying);
+
+    const modeMeta: Record<string, { badge: string; tag: string; icon: string }> = {
+      scimitar: { badge: '⚔ 弯刀', tag: '弯刀', icon: './ui/btn_sword.png' },
+      unarmed: { badge: '👊 拳脚', tag: '拳脚', icon: './ui/btn_fist.png' },
+      magic: { badge: '✦ 秘法', tag: '秘法', icon: './ui/btn_magic.png' }
+    };
+    const mm = modeMeta[inv.combatMode] ?? modeMeta.scimitar;
+    combatModeBadge.textContent = mm.badge;
+    tagTouchAttack.textContent = mm.tag;
+    if (!btnAttackImg.src.endsWith(mm.icon.replace('./', ''))) {
+      btnAttackImg.src = mm.icon;
+    }
+
     btnTouchSprint.classList.toggle('active', input.isSprinting() || inv.sprinting);
     const full = inv.stamina >= 0.99 && !inv.sprinting;
     staminaWheel.classList.toggle('full', full);
@@ -334,6 +384,12 @@ const ui: GameUI = {
     }
   },
   captureScreenshot: captureCanvasDataUrl,
+  flashDamage() {
+    damageFlash.classList.remove('active');
+    void damageFlash.offsetWidth;
+    damageFlash.classList.add('active');
+    window.setTimeout(() => damageFlash.classList.remove('active'), 360);
+  },
   goToChapter(id: ChapterId) {
     void enterOpenWorld(id, false);
   }
@@ -973,11 +1029,11 @@ btnHome.addEventListener('click', () => {
   titleScreen.classList.remove('hidden');
 });
 
-// Multi-touch Mobile Virtual Joystick (soft-origin + deadzone + nonlinear curve)
+// Honor-of-Kings Dynamic Floating Virtual Joystick (rests in corner, relocates under finger touch inside zone)
 let joyPointerId: number | null = null;
 let joyOriginX = 0;
 let joyOriginY = 0;
-const JOY_DEADZONE = 0.20;
+const JOY_DEADZONE = 0.18;
 
 function updateJoystickFromPointer(clientX: number, clientY: number): void {
   const rect = touchJoystick.getBoundingClientRect();
@@ -1002,29 +1058,41 @@ function updateJoystickFromPointer(clientX: number, clientY: number): void {
     return;
   }
   const norm = (rawMag - JOY_DEADZONE) / (1 - JOY_DEADZONE);
-  const curved = Math.pow(norm, 1.55);
+  const curved = Math.pow(norm, 1.45);
   input.setJoystickVector((dx / dist) * curved, (dy / dist) * curved);
 }
 
-touchJoystick.addEventListener('pointerdown', (e) => {
+joyTouchZone.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   if (joyPointerId !== null) return;
   joyPointerId = e.pointerId;
   try {
-    touchJoystick.setPointerCapture(e.pointerId);
+    joyTouchZone.setPointerCapture(e.pointerId);
   } catch {
     // Ignore synthetic/non-active pointer capture failures
   }
-  const rect = touchJoystick.getBoundingClientRect();
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  joyOriginX = Math.max(cx - 14, Math.min(cx + 14, e.clientX));
-  joyOriginY = Math.max(cy - 14, Math.min(cy + 14, e.clientY));
+
+  // Measure resting position cleanly, then relocate ring directly to finger contact inside zone
+  touchJoystick.style.transform = 'translate(0px, 0px)';
+  const restRect = touchJoystick.getBoundingClientRect();
+  const zoneRect = joyTouchZone.getBoundingClientRect();
+  const pad = Math.min(restRect.width, restRect.height) * 0.44;
+  const targetX = Math.max(zoneRect.left + pad, Math.min(zoneRect.right - pad, e.clientX));
+  const targetY = Math.max(zoneRect.top + pad, Math.min(zoneRect.bottom - pad, e.clientY));
+  const sdx = targetX - (restRect.left + restRect.width * 0.5);
+  const sdy = targetY - (restRect.top + restRect.height * 0.5);
+  const tx = input.forceLandscapeRotated ? sdy : sdx;
+  const ty = input.forceLandscapeRotated ? -sdx : sdy;
+  touchJoystick.style.transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px)`;
+  touchJoystick.classList.add('is-active');
+
+  joyOriginX = targetX;
+  joyOriginY = targetY;
   updateJoystickFromPointer(e.clientX, e.clientY);
 });
 
-touchJoystick.addEventListener('pointermove', (e) => {
+joyTouchZone.addEventListener('pointermove', (e) => {
   if (e.pointerId !== joyPointerId) return;
   e.preventDefault();
   updateJoystickFromPointer(e.clientX, e.clientY);
@@ -1033,13 +1101,40 @@ touchJoystick.addEventListener('pointermove', (e) => {
 const resetJoy = (e: PointerEvent) => {
   if (e.pointerId !== joyPointerId) return;
   joyPointerId = null;
+  touchJoystick.classList.remove('is-active');
+  touchJoystick.style.transform = 'translate(0px, 0px)';
   joyKnob.style.transform = 'translate(0px, 0px)';
   input.setJoystickVector(0, 0);
 };
-touchJoystick.addEventListener('pointerup', resetJoy);
-touchJoystick.addEventListener('pointercancel', resetJoy);
+joyTouchZone.addEventListener('pointerup', resetJoy);
+joyTouchZone.addEventListener('pointercancel', resetJoy);
 window.addEventListener('pointerup', resetJoy);
 window.addEventListener('pointercancel', resetJoy);
+
+btnCombatMode.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  input.queueSwitchCombatMode('next');
+});
+
+btnTouchAttack.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  input.queueAttack();
+});
+
+btnTouchDescend.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  input.descendHeld = true;
+});
+const releaseDescend = () => {
+  input.descendHeld = false;
+};
+btnTouchDescend.addEventListener('pointerup', releaseDescend);
+btnTouchDescend.addEventListener('pointercancel', releaseDescend);
+window.addEventListener('pointerup', releaseDescend);
+window.addEventListener('pointercancel', releaseDescend);
 
 btnTouchSprint.addEventListener('pointerdown', (e) => {
   e.preventDefault();

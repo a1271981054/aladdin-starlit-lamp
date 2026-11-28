@@ -4,12 +4,12 @@ import type { RigData } from './modelLoader';
 
 const WIDTH_SEG = 14;
 const HEIGHT_SEG = 18;
-const CAPE_WIDTH = 0.66;
-const CAPE_LENGTH = 0.94;
+const CAPE_WIDTH = 0.68;
+const CAPE_LENGTH = 0.96;
 
 /**
- * Builds a realistic shoulder-mounted animated silk-velvet cape with dual gold brooches.
- * Anchored neatly at shoulder height behind the character back.
+ * Builds a realistic shoulder-mounted animated silk-velvet cape with dual gold brooches
+ * and curved shoulder collar cord so it sits cleanly over the shoulders without vest clipping.
  */
 export function createClothCape(): THREE.Group {
   const capeGroup = new THREE.Group();
@@ -24,16 +24,19 @@ export function createClothCape(): THREE.Group {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const t = Math.min(1, Math.max(0, -y / CAPE_LENGTH));
-    const widthScale = 0.56 + 0.52 * Math.pow(t, 0.72);
+    const widthScale = 0.58 + 0.52 * Math.pow(t, 0.72);
     const sx = x * widthScale;
-    const shoulderWrapZ = (1 - t) * Math.pow(Math.abs(sx) / (CAPE_WIDTH * 0.3), 2) * 0.05;
-    const drapeZ = -0.025 - t * 0.14 + shoulderWrapZ;
-    const pleatZ = Math.sin((sx / CAPE_WIDTH) * Math.PI * 5) * (0.008 + t * 0.018);
+    const edgeRatio = Math.min(1, Math.abs(sx) / (CAPE_WIDTH * 0.34));
+    // Gentle wrap only along outer shoulder edges; center stays safely negative (-Z) behind back
+    const shoulderWrapZ = (1 - t) * Math.pow(edgeRatio, 2.4) * 0.032;
+    const drapeZ = -0.02 - Math.sin(Math.min(1, t * 2.2) * Math.PI * 0.5) * 0.05 - t * 0.16 + shoulderWrapZ;
+    const pleatZ = Math.sin((sx / CAPE_WIDTH) * Math.PI * 5) * (0.006 + t * 0.015);
 
-    pos.setXYZ(i, sx, y, drapeZ + pleatZ);
+    const safeZ = Math.min(drapeZ + pleatZ, -0.012);
+    pos.setXYZ(i, sx, y, safeZ);
     restPositions[i * 3] = sx;
     restPositions[i * 3 + 1] = y;
-    restPositions[i * 3 + 2] = drapeZ + pleatZ;
+    restPositions[i * 3 + 2] = safeZ;
   }
   geo.computeVertexNormals();
 
@@ -78,19 +81,25 @@ export function createClothCape(): THREE.Group {
     const gem = new THREE.Mesh(new THREE.SphereGeometry(0.017, 10, 8), gemMat);
     gem.position.z = -0.006;
     clasp.add(gem);
-    clasp.position.set(side * 0.155, -0.015, 0.025);
+    clasp.position.set(side * 0.17, 0.005, 0.04);
     capeGroup.add(clasp);
   }
 
-  capeGroup.position.set(0, 1.35, -0.08);
-  capeGroup.userData.baseY = 1.35;
+  const collarCord = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.009, 6, 18, Math.PI), broochMat);
+  collarCord.rotation.x = Math.PI * 0.56;
+  collarCord.position.set(0, 0.004, 0.018);
+  capeGroup.add(collarCord);
+
+  capeGroup.position.set(0, 1.44, -0.14);
+  capeGroup.userData.baseY = 1.44;
   capeGroup.userData.clothMesh = clothMesh;
   capeGroup.userData.restPositions = restPositions;
   capeGroup.visible = false;
   return capeGroup;
 }
 
-const _shoulderWorld = new THREE.Vector3();
+const _shoulderMid = new THREE.Vector3();
+const _shoulderR = new THREE.Vector3();
 const _shoulderLocal = new THREE.Vector3();
 const _neckWorld = new THREE.Vector3();
 
@@ -109,20 +118,35 @@ export function animateClothCape(
   if (!capeGroup.visible) return;
 
   const rig = character.userData.rig as RigData | undefined;
+  const lArm = rig?.bones['L_Upperarm'];
+  const rArm = rig?.bones['R_Upperarm'];
+  const neck = rig?.bones['NeckTwist01'];
   const spine = rig?.bones['Spine02'] ?? rig?.bones['Spine01'];
-  if (spine) {
-    spine.getWorldPosition(_shoulderWorld);
-    const neck = rig?.bones['NeckTwist01'];
+  const moveFactor = Math.min(1.85, speed / 6.0 + (flying ? 0.65 : 0));
+
+  if (lArm && rArm) {
+    lArm.getWorldPosition(_shoulderMid);
+    rArm.getWorldPosition(_shoulderR);
+    _shoulderMid.lerp(_shoulderR, 0.5);
     if (neck) {
       neck.getWorldPosition(_neckWorld);
-      _shoulderWorld.lerp(_neckWorld, 0.45);
+      _shoulderMid.y = _shoulderMid.y + (_neckWorld.y - _shoulderMid.y) * 0.55;
+      _shoulderMid.z = _shoulderMid.z + (_neckWorld.z - _shoulderMid.z) * 0.35;
     }
-    _shoulderLocal.copy(_shoulderWorld);
+    _shoulderLocal.copy(_shoulderMid);
     character.worldToLocal(_shoulderLocal);
-    capeGroup.position.set(_shoulderLocal.x, _shoulderLocal.y + 0.02, _shoulderLocal.z - 0.11);
+    capeGroup.position.set(_shoulderLocal.x, _shoulderLocal.y + 0.03, _shoulderLocal.z - 0.145);
+    capeGroup.rotation.x = moveFactor * 0.08;
+  } else if (neck || spine) {
+    (neck ?? spine)!.getWorldPosition(_shoulderMid);
+    _shoulderLocal.copy(_shoulderMid);
+    character.worldToLocal(_shoulderLocal);
+    capeGroup.position.set(_shoulderLocal.x, _shoulderLocal.y + (neck ? -0.02 : 0.14), _shoulderLocal.z - 0.145);
+    capeGroup.rotation.x = moveFactor * 0.08;
   } else {
-    const baseY = typeof capeGroup.userData.baseY === 'number' ? capeGroup.userData.baseY : 1.35;
-    capeGroup.position.set(0, baseY + Math.sin(elapsed * 2.2) * 0.01, -0.11);
+    const baseY = typeof capeGroup.userData.baseY === 'number' ? capeGroup.userData.baseY : 1.44;
+    capeGroup.position.set(0, baseY + Math.sin(elapsed * 2.2) * 0.01, -0.14);
+    capeGroup.rotation.x = moveFactor * 0.08;
   }
 
   const clothMesh = capeGroup.userData.clothMesh as THREE.Mesh | undefined;
@@ -130,7 +154,6 @@ export function animateClothCape(
   if (!clothMesh || !rest) return;
 
   const pos = clothMesh.geometry.attributes.position;
-  const moveFactor = Math.min(1.85, speed / 6.0 + (flying ? 0.65 : 0));
   const waveSpeed = 4.2 + moveFactor * 4.8;
   const fallBillow = verticalVel < -0.5 ? Math.min(0.65, -verticalVel * 0.08) : 0;
   const turnSweep = THREE.MathUtils.clamp(-turnRate * 0.08, -0.22, 0.22);
@@ -154,8 +177,9 @@ export function animateClothCape(
     const wave1 = Math.sin(t * 5.2 - elapsed * waveSpeed + rx * 4.2) * (0.026 + moveFactor * 0.055) * t;
     const wave2 = Math.cos(t * 7.8 - elapsed * (waveSpeed * 0.8) - rx * 6.0) * (0.014 + moveFactor * 0.028) * t;
     const swayX = Math.sin(elapsed * 2.7 + t * 3.1) * (0.015 + moveFactor * 0.03) * t + turnSweep * t * t;
+    const finalZ = Math.min(rz - trailLag + wave1 + wave2, -0.018 - t * 0.12);
 
-    pos.setXYZ(i, rx + swayX, ry + liftY, rz - trailLag + wave1 + wave2);
+    pos.setXYZ(i, rx + swayX, ry + liftY, finalZ);
   }
   pos.needsUpdate = true;
   clothMesh.geometry.computeVertexNormals();

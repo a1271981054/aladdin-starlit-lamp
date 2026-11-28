@@ -79,6 +79,8 @@ export interface QuestInfo {
   rewardText: string;
 }
 
+export type CombatMode = 'scimitar' | 'unarmed' | 'magic';
+
 export interface InventoryState {
   shards: number;
   maxShards: number;
@@ -86,6 +88,10 @@ export interface InventoryState {
   maxRings: number;
   gold: number;
   level: number;
+  hp: number;
+  maxHp: number;
+  combatMode: CombatMode;
+  activeBoss?: { name: string; hp: number; maxHp: number } | null;
   hasRing: boolean;
   hasLamp: boolean;
   hasHerb: boolean;
@@ -127,6 +133,7 @@ export interface GameUI {
   hideFinaleModal: () => void;
   updateHudState: (inv: InventoryState, mapState: MinimapState) => void;
   captureScreenshot?: () => string;
+  flashDamage?: () => void;
   goToChapter: (id: ChapterId) => void;
 }
 
@@ -144,6 +151,8 @@ export interface OpenWorldController {
   enterCaveTrial: () => void;
   startCaveReplayCheckpoint: () => void;
   toggleCarpetFlight: () => void;
+  triggerAttack: () => void;
+  cycleCombatMode: (modeIndex?: number) => CombatMode;
   cycleMood: () => TimeMood;
   update: (dt: number, elapsed: number) => void;
   dispose: () => void;

@@ -15,7 +15,19 @@ export type AnimState =
   | 'sit'
   | 'wave'
   | 'cast'
-  | 'sleep';
+  | 'sleep'
+  | 'look_around'
+  | 'talk'
+  | 'stretch'
+  | 'salute'
+  | 'attack_sword_1'
+  | 'attack_sword_2'
+  | 'attack_sword_3'
+  | 'attack_unarmed_1'
+  | 'attack_unarmed_2'
+  | 'attack_unarmed_3'
+  | 'attack_magic'
+  | 'hurt';
 
 export interface AnimateOptions {
   state?: AnimState;
@@ -27,6 +39,7 @@ export interface AnimateOptions {
   pivotDir?: number;
   landTimer?: number;
   landImpact?: number;
+  attackProgress?: number;
   elapsed: number;
   dt?: number;
   sitting?: boolean;
@@ -56,7 +69,19 @@ const CLIP_ALIASES: Record<AnimState, string[]> = {
   sit: ['sit', 'sitting', 'carpet'],
   wave: ['wave', 'greet', 'hello'],
   cast: ['cast', 'magic', 'spell'],
-  sleep: ['sleep', 'slumber', 'nap']
+  sleep: ['sleep', 'slumber', 'nap'],
+  look_around: ['idle', 'look'],
+  talk: ['talk', 'greet', 'idle'],
+  stretch: ['idle', 'stretch'],
+  salute: ['salute', 'greet', 'idle'],
+  attack_sword_1: ['attack', 'slash', 'sword'],
+  attack_sword_2: ['attack', 'slash', 'sword'],
+  attack_sword_3: ['spin', 'attack', 'slash'],
+  attack_unarmed_1: ['punch', 'attack'],
+  attack_unarmed_2: ['punch', 'attack'],
+  attack_unarmed_3: ['kick', 'attack'],
+  attack_magic: ['cast', 'magic', 'attack'],
+  hurt: ['hurt', 'hit', 'idle']
 };
 
 function findMatchingClipAction(
@@ -688,6 +713,132 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
       setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.35 }], blend);
       setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: 0.16 + nod * 0.3 }], blend);
       setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: 0.28 + nod }], blend);
+    } else if (state === 'look_around') {
+      const scan = Math.sin(elapsed * 1.45);
+      inner.position.y = baseY + Math.sin(elapsed * 2.0) * 0.01;
+      setBonePose(group, rig, 'Spine01', [{ axis: [0, 1, 0], angle: scan * 0.22 }], blend);
+      setBonePose(group, rig, 'NeckTwist01', [{ axis: [0, 1, 0], angle: scan * 0.34 }], blend);
+      setBonePose(group, rig, 'Head', [{ axis: [0, 1, 0], angle: scan * 0.45 }, { axis: [1, 0, 0], angle: -0.06 }], blend);
+      setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.35 }], blend);
+      setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.38 }, { axis: [1, 0, 0], angle: -0.45 }], blend);
+      setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.82 }], blend);
+    } else if (state === 'talk') {
+      const g1 = Math.sin(elapsed * 4.4);
+      const g2 = Math.cos(elapsed * 3.1);
+      inner.position.y = baseY + Math.abs(g1) * 0.012;
+      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: 0.06 }, { axis: [0, 1, 0], angle: g2 * 0.12 }], blend);
+      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: g1 * 0.1 }, { axis: [0, 1, 0], angle: g2 * 0.18 }], blend);
+      setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.38 }, { axis: [1, 0, 0], angle: -0.52 + g1 * 0.24 }], blend);
+      setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.38 }, { axis: [1, 0, 0], angle: -0.58 - g2 * 0.26 }], blend);
+      setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -0.76 + g2 * 0.22 }], blend);
+      setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.78 + g1 * 0.22 }], blend);
+    } else if (state === 'stretch') {
+      const st = Math.sin(elapsed * 2.2) * 0.5 + 0.5;
+      inner.position.y = baseY + st * 0.025;
+      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: -0.14 * st }], blend);
+      setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.3 - st * 1.1 }, { axis: [1, 0, 0], angle: -1.4 * st }], blend);
+      setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.3 + st * 1.1 }, { axis: [1, 0, 0], angle: -1.4 * st }], blend);
+      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.18 * st }], blend);
+    } else if (state === 'salute') {
+      const nod = Math.sin(elapsed * 2.6) * 0.05;
+      inner.position.y = baseY;
+      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: -0.05 }], blend);
+      setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.15 }, { axis: [1, 0, 0], angle: -1.15 }], blend);
+      setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.35 }], blend);
+      setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.28 }, { axis: [1, 0, 0], angle: 0.12 }], blend);
+      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: nod }], blend);
+    } else if (state === 'attack_sword_1' || state === 'attack_sword_2' || state === 'attack_sword_3') {
+      const p = THREE.MathUtils.clamp(opts.attackProgress ?? 0.5, 0, 1);
+      const ease = Math.sin(p * Math.PI);
+      const isCombo2 = state === 'attack_sword_2';
+      const isCombo3 = state === 'attack_sword_3';
+      const sweep = isCombo2 ? 1.5 - p * 3.0 : -1.5 + p * 3.0;
+      inner.position.y = baseY - (isCombo3 ? 0.12 * (1 - ease) : 0.08 * ease);
+      setBonePose(
+        group,
+        rig,
+        'Hip',
+        [
+          { axis: [0, 1, 0], angle: isCombo3 ? p * Math.PI * 2 : sweep * 0.38 },
+          { axis: [1, 0, 0], angle: 0.18 * ease }
+        ],
+        Math.min(1, blend * 1.4)
+      );
+      setBonePose(
+        group,
+        rig,
+        'Spine01',
+        [
+          { axis: [1, 0, 0], angle: 0.28 * ease },
+          { axis: [0, 1, 0], angle: isCombo3 ? 0.45 : sweep * 0.52 }
+        ],
+        Math.min(1, blend * 1.4)
+      );
+      setBonePose(
+        group,
+        rig,
+        'R_Upperarm',
+        [
+          { axis: [1, 0, 0], angle: isCombo3 ? -1.3 : -1.18 + Math.abs(sweep) * 0.25 },
+          { axis: [0, 1, 0], angle: sweep * 0.72 },
+          { axis: [0, 0, 1], angle: isCombo3 ? 1.35 : 0.75 }
+        ],
+        Math.min(1, blend * 1.5)
+      );
+      setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.35 }], Math.min(1, blend * 1.5));
+      setBonePose(
+        group,
+        rig,
+        'L_Upperarm',
+        [
+          { axis: [0, 0, 1], angle: -0.68 },
+          { axis: [1, 0, 0], angle: 0.35 - sweep * 0.25 }
+        ],
+        blend
+      );
+      setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: -0.58 * ease }], blend);
+      setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: 0.45 * ease }], blend);
+      setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: 0.65 * ease }], blend);
+      setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.32 * ease }], blend);
+      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.1 * ease }], blend);
+    } else if (state === 'attack_unarmed_1' || state === 'attack_unarmed_2' || state === 'attack_unarmed_3') {
+      const p = THREE.MathUtils.clamp(opts.attackProgress ?? 0.5, 0, 1);
+      const thrust = Math.sin(p * Math.PI);
+      const isLeft = state === 'attack_unarmed_2';
+      const isKick = state === 'attack_unarmed_3';
+      inner.position.y = baseY + (isKick ? thrust * 0.28 : -thrust * 0.08);
+      if (isKick) {
+        setBonePose(group, rig, 'Hip', [{ axis: [0, 1, 0], angle: -0.65 * thrust }, { axis: [0, 0, 1], angle: -0.25 * thrust }], Math.min(1, blend * 1.5));
+        setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: -1.48 * thrust }], Math.min(1, blend * 1.5));
+        setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.18 }], Math.min(1, blend * 1.5));
+        setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: 0.24 * thrust }], blend);
+        setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.82 }, { axis: [1, 0, 0], angle: -0.45 }], blend);
+        setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.82 }, { axis: [1, 0, 0], angle: 0.45 }], blend);
+      } else {
+        const sign = isLeft ? -1 : 1;
+        setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: 0.24 * thrust }, { axis: [0, 1, 0], angle: -sign * 0.62 * thrust }], Math.min(1, blend * 1.5));
+        setBonePose(group, rig, isLeft ? 'L_Upperarm' : 'R_Upperarm', [{ axis: [1, 0, 0], angle: -1.52 * thrust }, { axis: [0, 0, 1], angle: sign * 0.12 }], Math.min(1, blend * 1.5));
+        setBonePose(group, rig, isLeft ? 'L_Forearm' : 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.1 }], Math.min(1, blend * 1.5));
+        setBonePose(group, rig, isLeft ? 'R_Upperarm' : 'L_Upperarm', [{ axis: [1, 0, 0], angle: 0.35 }, { axis: [0, 0, 1], angle: -sign * 0.4 }], blend);
+        setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: -0.52 * thrust }], blend);
+        setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: 0.44 * thrust }], blend);
+      }
+    } else if (state === 'attack_magic') {
+      const p = THREE.MathUtils.clamp(opts.attackProgress ?? 0.5, 0, 1);
+      const pulse = Math.sin(p * Math.PI);
+      inner.position.y = baseY + pulse * 0.12;
+      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: -0.14 * pulse }], Math.min(1, blend * 1.4));
+      setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.45 }, { axis: [1, 0, 0], angle: -1.35 * pulse - 0.3 }], Math.min(1, blend * 1.4));
+      setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.45 }, { axis: [1, 0, 0], angle: -1.35 * pulse - 0.3 }], Math.min(1, blend * 1.4));
+      setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -0.25 }], blend);
+      setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.25 }], blend);
+      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.16 * pulse }], blend);
+    } else if (state === 'hurt') {
+      inner.position.y = baseY - 0.08;
+      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: -0.34 }], Math.min(1, blend * 1.5));
+      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.28 }], Math.min(1, blend * 1.5));
+      setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.78 }, { axis: [1, 0, 0], angle: 0.32 }], blend);
+      setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.78 }, { axis: [1, 0, 0], angle: 0.32 }], blend);
     } else if (state === 'walk' || state === 'jog' || state === 'run') {
       // 1D Continuous Gait Blend-Space: 0 = Walk (<=2.6), 1 = Jog (~5.4), 2 = Zelda Sprint (>=8.6)
       const targetGait =
@@ -966,9 +1117,20 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
       inner.position.y = baseY + Math.sin(elapsed * 2.6) * 0.08;
       inner.rotation.y = Math.sin(elapsed * 1.4) * 0.12;
       inner.rotation.z = Math.sin(elapsed * 2.2) * 0.04;
+    } else if (state === 'talk' || state === 'salute') {
+      inner.rotation.x = state === 'salute' ? 0.07 : Math.sin(elapsed * 3.8) * 0.05;
+      inner.position.y = baseY + Math.abs(Math.sin(elapsed * 3.6)) * 0.035;
+      inner.rotation.y = Math.sin(elapsed * 2.4) * 0.16;
+      inner.rotation.z = Math.cos(elapsed * 2.9) * 0.045;
+    } else if (state === 'look_around' || state === 'stretch') {
+      inner.rotation.x = state === 'stretch' ? -0.06 * (Math.sin(elapsed * 1.9) * 0.5 + 0.5) : 0;
+      inner.position.y = baseY + Math.sin(elapsed * 2.0) * 0.03;
+      inner.rotation.y = Math.sin(elapsed * 1.35) * 0.24;
+      inner.rotation.z = Math.sin(elapsed * 1.6) * 0.035;
     } else {
       inner.rotation.x = 0;
       inner.position.y = baseY + Math.sin(elapsed * 2.2) * 0.025;
+      inner.rotation.y = Math.sin(elapsed * 0.9) * 0.06;
       inner.rotation.z = 0;
     }
     const cape = group.userData.clothCape as THREE.Group | undefined;

@@ -60,6 +60,7 @@ export interface CharacterBody {
 }
 
 const MAX_STEP_UP = 0.68;
+const MAX_STEP_DOWN = 0.55;
 
 export function createCharacterBody(radius = 0.48): CharacterBody {
   return {
@@ -349,7 +350,18 @@ export function stepCharacterPhysics(
   body.vy -= 22.0 * dt;
   player.position.y += body.vy * dt;
 
-  if (player.position.y <= floorY) {
+  // Smooth stair & ramp descent ground-stick: prevent hopping or fall-clipping down steps
+  if (
+    prevGrounded &&
+    !body.justJumped &&
+    body.vy <= 0 &&
+    player.position.y > floorY &&
+    player.position.y - floorY <= MAX_STEP_DOWN
+  ) {
+    player.position.y = floorY;
+    body.vy = 0;
+    body.grounded = true;
+  } else if (player.position.y <= floorY) {
     player.position.y = floorY;
     if (!prevGrounded && prevVy < -3.0) {
       body.landTimer = 0.24;
