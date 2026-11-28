@@ -1853,10 +1853,51 @@ body.zen-mode #hud {
   border-color: rgba(82, 242, 255, 0.6);
 }
 
-.wish-card-btn h4 {
-  margin: 0 0 6px;
+.wish-card-btn.recommended {
+  border: 1.5px solid rgba(255, 214, 118, 0.92);
+  background: linear-gradient(155deg, rgba(44, 58, 112, 0.94), rgba(22, 31, 66, 0.92));
+  box-shadow: 0 0 18px rgba(255, 210, 125, 0.24);
+}
+
+.wish-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.wish-card-head h4 {
+  margin: 0;
   font-size: 15px;
   color: var(--gold);
+}
+
+.wish-status-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid rgba(190, 215, 255, 0.4);
+  background: rgba(10, 16, 36, 0.78);
+  color: #cfe0ff;
+}
+
+.wish-status-tag.is-done {
+  border-color: rgba(82, 242, 255, 0.65);
+  color: #8df7ff;
+}
+
+.wish-status-tag.is-rec {
+  border-color: rgba(255, 214, 120, 0.85);
+  background: rgba(255, 200, 92, 0.2);
+  color: #ffe49c;
+}
+
+.btn-highlight {
+  box-shadow: 0 0 18px rgba(255, 209, 102, 0.45);
 }
 
 .wish-card-btn p {
@@ -2001,6 +2042,54 @@ body.zen-mode #hud {
 
   .postcard-dual-grid {
     grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .cave-postcard-card {
+    padding: 12px 14px;
+    max-height: calc(100vh - 20px);
+    overflow-y: auto;
+  }
+
+  .cave-postcard-card .modal-title {
+    font-size: 16px;
+    margin-bottom: 4px;
+  }
+
+  .cave-postcard-card .finale-desc {
+    font-size: 11.5px;
+    margin: 0 0 8px;
+    line-height: 1.35;
+  }
+
+  .cave-postcard-card .pc-img-wrap {
+    height: 102px;
+  }
+
+  .cave-postcard-card .pc-slot-body {
+    padding: 7px 10px;
+  }
+
+  .cave-postcard-card .pc-slot-body h4 {
+    font-size: 13px;
+    margin-bottom: 2px;
+  }
+
+  .cave-postcard-card .pc-slot-body p {
+    font-size: 11px;
+    line-height: 1.35;
+  }
+
+  .cave-postcard-card .finale-actions {
+    margin-top: 10px;
+    gap: 8px;
+  }
+
+  .cave-postcard-card .finale-actions .btn-primary,
+  .cave-postcard-card .finale-actions .btn-secondary {
+    padding: 8px 14px;
+    font-size: 13px;
+    flex: 1 1 auto;
   }
 
   .hud-top-bar {
@@ -2647,6 +2736,83 @@ body.force-landscape #app {
     font-size: 9.5px;
     padding: 1px 6px;
   }
+
+  .cave-postcard-card {
+    width: min(740px, 95vw);
+    padding: 10px 14px;
+    max-height: calc(100dvh - 14px);
+    overflow-y: auto;
+  }
+
+  .cave-postcard-card .modal-eyebrow {
+    font-size: 10.5px;
+    margin-bottom: 1px;
+  }
+
+  .cave-postcard-card .modal-title {
+    font-size: 15px;
+    margin-bottom: 3px;
+  }
+
+  .cave-postcard-card .finale-desc {
+    font-size: 11px;
+    line-height: 1.3;
+    margin: 0 0 6px;
+  }
+
+  .cave-resonance-badge {
+    margin: 0 auto 6px;
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+
+  .postcard-dual-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .pc-img-wrap {
+    height: 88px;
+  }
+
+  .pc-slot-body {
+    padding: 6px 9px;
+  }
+
+  .pc-slot-body h4 {
+    font-size: 12px;
+    margin-bottom: 2px;
+  }
+
+  .pc-slot-body p {
+    font-size: 10.5px;
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .cave-postcard-card .finale-actions {
+    margin-top: 8px;
+    gap: 8px;
+  }
+
+  .cave-postcard-card .finale-actions .btn-primary,
+  .cave-postcard-card .finale-actions .btn-secondary {
+    padding: 7px 14px;
+    font-size: 12.5px;
+    flex: 0 1 auto;
+  }
+
+  .wish-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .wish-card-btn {
+    padding: 10px 12px;
+  }
 }
 
 /* Identical Compact Landscape Rules When Virtual Force-Landscape Is Active */
@@ -3022,4 +3188,77 @@ body.force-landscape .ft-sub {
 body.force-landscape .ft-go {
   font-size: 9.5px;
   padding: 1px 6px;
+}
+
+body.force-landscape .cave-postcard-card {
+  width: min(740px, 95%);
+  padding: 10px 14px;
+  max-height: 94%;
+  overflow-y: auto;
+}
+
+body.force-landscape .cave-postcard-card .modal-eyebrow {
+  font-size: 10.5px;
+  margin-bottom: 1px;
+}
+
+body.force-landscape .cave-postcard-card .modal-title {
+  font-size: 15px;
+  margin-bottom: 3px;
+}
+
+body.force-landscape .cave-postcard-card .finale-desc {
+  font-size: 11px;
+  line-height: 1.3;
+  margin: 0 0 6px;
+}
+
+body.force-landscape .cave-resonance-badge {
+  margin: 0 auto 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+body.force-landscape .postcard-dual-grid {
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+body.force-landscape .pc-img-wrap {
+  height: 88px;
+}
+
+body.force-landscape .pc-slot-body {
+  padding: 6px 9px;
+}
+
+body.force-landscape .pc-slot-body h4 {
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+
+body.force-landscape .pc-slot-body p {
+  font-size: 10.5px;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+body.force-landscape .cave-postcard-card .finale-actions {
+  margin-top: 8px;
+  gap: 8px;
+}
+
+body.force-landscape .cave-postcard-card .finale-actions .btn-primary,
+body.force-landscape .cave-postcard-card .finale-actions .btn-secondary {
+  padding: 7px 14px;
+  font-size: 12.5px;
+  flex: 0 1 auto;
+}
+
+body.force-landscape .wish-grid {
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
 }

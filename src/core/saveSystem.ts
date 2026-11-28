@@ -29,6 +29,7 @@ export interface SaveData {
   caveWindDone?: boolean;
   caveLightDone?: boolean;
   caveRewardClaimed?: boolean;
+  pendingCavePostcardRoute?: 'wind' | 'light' | null;
   caveChallengeActive?: boolean;
   caveActiveWish?: 'wind' | 'light' | null;
   caveNeedWish?: boolean;

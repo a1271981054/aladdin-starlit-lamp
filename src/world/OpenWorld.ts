@@ -1468,6 +1468,7 @@ export async function createOpenWorld(
   let caveWindDone = false;
   let caveLightDone = false;
   let caveRewardClaimed = false;
+  let pendingCavePostcardRoute: 'wind' | 'light' | null = null;
   let mirror1Step = 0;
   let mirror2Step = 0;
   let lightDoorOpen = false;
@@ -1948,6 +1949,7 @@ export async function createOpenWorld(
       caveWindDone,
       caveLightDone,
       caveRewardClaimed,
+      pendingCavePostcardRoute,
       caveChallengeActive,
       caveActiveWish,
       caveNeedWish,
@@ -1995,6 +1997,7 @@ export async function createOpenWorld(
     caveWindDone = Boolean(saved.caveWindDone);
     caveLightDone = Boolean(saved.caveLightDone);
     caveRewardClaimed = Boolean(saved.caveRewardClaimed);
+    pendingCavePostcardRoute = saved.pendingCavePostcardRoute ?? null;
     finaleChoice = saved.finaleChoice ?? null;
     banditsDefeated = saved.banditsDefeated ?? 0;
     sentinelsDefeated = saved.sentinelsDefeated ?? 0;
@@ -2117,7 +2120,23 @@ export async function createOpenWorld(
       }
     }
     syncPlayerEquipment();
-    if (openCaveWishAfterLoad) {
+    const isContinueSavedEntry = !ctx.state.entryMode || ctx.state.entryMode === 'saved';
+    if (pendingCavePostcardRoute && !caveChallengeActive) {
+      const pendingRoute = pendingCavePostcardRoute;
+      if (isContinueSavedEntry) {
+        ctx.input.setWorldInputLocked(true);
+        window.setTimeout(() => {
+          if (pendingCavePostcardRoute === pendingRoute) {
+            openCavePostcardModalForRoute(pendingRoute);
+          }
+        }, 180);
+      } else {
+        // Explicit title-screen landmark / cave-trial / chapter entry clears stale pending postcard without wiping route records
+        pendingCavePostcardRoute = null;
+        window.setTimeout(() => saveNow(true), 0);
+      }
+    } else if (openCaveWishAfterLoad && isContinueSavedEntry) {
+      ctx.input.setWorldInputLocked(true);
       window.setTimeout(() => showCaveWishModal(), 250);
     }
   }
@@ -2328,25 +2347,67 @@ export async function createOpenWorld(
     );
   }
 
+  function openCavePostcardModalForRoute(route: 'wind' | 'light'): void {
+    body.vx = body.vy = body.vz = 0;
+    body.speed = 0;
+    ctx.input.setWorldInputLocked(true);
+    ctx.ui.showCavePostcardModal({
+      justCompleted: route,
+      windDone: caveWindDone,
+      lightDone: caveLightDone,
+      onRetryWish: () => {
+        pendingCavePostcardRoute = null;
+        startCaveReplayCheckpoint();
+      },
+      onContinueTerrace: () => {
+        pendingCavePostcardRoute = null;
+        jumpToLandmark('terrace');
+        saveNow(true);
+      },
+      onExportPostcard: () => {
+        const link = document.createElement('a');
+        link.download = `aladdin-cave-${route}-postcard-${Date.now()}.png`;
+        link.href = ctx.ui.captureScreenshot
+          ? ctx.ui.captureScreenshot()
+          : document.querySelector<HTMLCanvasElement>('#game-canvas')!.toDataURL('image/png');
+        link.click();
+      }
+    });
+  }
+
   function showCaveWishModal(): void {
+    body.vx = body.vy = body.vz = 0;
+    body.speed = 0;
+    ctx.input.setWorldInputLocked(true);
     const options: WishCardOption[] = [
       {
         id: 'wind',
         title: '✦ “借我一阵风。”',
-        description: '飞毯展开借洞内上升气流爬升，穿双环掠过旧风铃，从狮首眼眶高窗飞出夜市！',
-        done: caveWindDone
+        description: caveWindDone
+          ? '飞毯展开借上升气流穿过双环与旧风铃，从狮首眼眶高窗飞出夜市！（可重玩）'
+          : '展开飞毯借助上升气流爬升，依次穿过两道高空光环，寻路飞出狮首高窗。',
+        done: caveWindDone,
+        recommended: caveLightDone && !caveWindDone,
+        statusTag: caveWindDone ? '✔ 已通关 · 可重玩' : caveLightDone ? '✦ 未探索 · 推荐尝试' : '✧ 未探索'
       },
       {
         id: 'light',
         title: '✦ “照亮藏起来的路。”',
-        description: '灯光映出青铜古镜月牙符文，转镜点亮秘密石阶与壁画，从暗门走出洞窟！',
-        done: caveLightDone
+        description: caveLightDone
+          ? '灯光映出青铜古镜月牙符文，转镜点亮秘密石阶与壁画，从暗门走出洞窟！（可重玩）'
+          : '循灯光靠近青铜古镜并转动校准方向，点亮符文石阶即可找到隐藏侧门。',
+        done: caveLightDone,
+        recommended: caveWindDone && !caveLightDone,
+        statusTag: caveLightDone ? '✔ 已通关 · 可重玩' : caveWindDone ? '✦ 未探索 · 推荐尝试' : '✧ 未探索'
       }
     ];
-    ctx.ui.showWishModal(options, (id) => {
-      ctx.ui.hideWishModal();
-      caveChallengeActive = true;
-      caveNeedWish = false;
+    ctx.ui.showWishModal(
+      options,
+      (id) => {
+        ctx.ui.hideWishModal();
+        pendingCavePostcardRoute = null;
+        caveChallengeActive = true;
+        caveNeedWish = false;
       if (id === 'wind') {
         caveActiveWish = 'wind';
         flying = true;
@@ -2379,7 +2440,9 @@ export async function createOpenWorld(
       syncPlayerEquipment();
       updateUI(0);
       saveNow(true);
-    });
+    },
+    true
+    );
   }
 
   function completeCaveEscape(route: 'wind' | 'light'): void {
@@ -2427,27 +2490,14 @@ export async function createOpenWorld(
 
     alignBehindPlayerCamera();
     syncPlayerEquipment();
+    pendingCavePostcardRoute = route;
     updateUI(0);
     saveNow(true);
-
-    ctx.ui.showCavePostcardModal({
-      justCompleted: route,
-      windDone: caveWindDone,
-      lightDone: caveLightDone,
-      onRetryWish: startCaveReplayCheckpoint,
-      onContinueTerrace: () => jumpToLandmark('terrace'),
-      onExportPostcard: () => {
-        const link = document.createElement('a');
-        link.download = `aladdin-cave-${route}-postcard-${Date.now()}.png`;
-        link.href = ctx.ui.captureScreenshot
-          ? ctx.ui.captureScreenshot()
-          : document.querySelector<HTMLCanvasElement>('#game-canvas')!.toDataURL('image/png');
-        link.click();
-      }
-    });
+    openCavePostcardModalForRoute(route);
   }
 
   function startCaveReplayCheckpoint(): void {
+    pendingCavePostcardRoute = null;
     sittingOnBench = false;
     flying = false;
     hasRing = true;
@@ -2479,6 +2529,7 @@ export async function createOpenWorld(
   }
 
   function enterCaveTrial(): void {
+    pendingCavePostcardRoute = null;
     sittingOnBench = false;
     flying = false;
     hasRing = true;
@@ -3108,6 +3159,7 @@ export async function createOpenWorld(
   function jumpToLandmark(pinId: string): void {
     const pin = WORLD_PINS.find((p) => p.id === pinId);
     if (!pin) return;
+    pendingCavePostcardRoute = null;
     sittingOnBench = false;
     caveChallengeActive = false;
     caveActiveWish = null;
@@ -3152,6 +3204,7 @@ export async function createOpenWorld(
   }
 
   function jumpToChapterBeat(id: ChapterId): void {
+    pendingCavePostcardRoute = null;
     sittingOnBench = false;
     caveChallengeActive = false;
     caveActiveWish = null;
@@ -3350,6 +3403,8 @@ export async function createOpenWorld(
       caveWindDone,
       caveLightDone,
       caveRewardClaimed,
+      pendingCavePostcardRoute,
+      modalLocked: Boolean(ctx.ui.isCaveModalOpen?.()),
       storyStage,
       gold,
       hp: Math.round(combat.playerHp),
@@ -3396,6 +3451,7 @@ export async function createOpenWorld(
     enterCaveTrial,
     startCaveReplayCheckpoint,
     toggleCarpetFlight: () => {
+      if (ctx.input.isWorldInputLocked() || ctx.ui.isCaveModalOpen?.()) return;
       if (caveChallengeActive && caveActiveWish === 'light') {
         ctx.audio.playChime(1.2);
         ctx.ui.showSubtitle('本轮许下了【借光】之愿，利用洞内的青铜古镜照亮密道吧！', 2800);
@@ -3419,10 +3475,13 @@ export async function createOpenWorld(
       saveNow();
     },
     triggerAttack: () => {
-      if (sittingOnBench || rubModeActive || flying) return;
+      if (sittingOnBench || rubModeActive || flying || ctx.input.isWorldInputLocked() || ctx.ui.isCaveModalOpen?.()) return;
       combat.triggerAttack();
     },
-    cycleCombatMode: (modeIndex?: number) => combat.cycleMode(modeIndex),
+    cycleCombatMode: (modeIndex?: number) => {
+      if (ctx.input.isWorldInputLocked() || ctx.ui.isCaveModalOpen?.()) return combat.mode;
+      return combat.cycleMode(modeIndex);
+    },
     cycleMood: (): TimeMood => {
       const order: TimeMood[] = ['dusk', 'night', 'dawn'];
       const next = order[(order.indexOf(skyAtmo.getMood()) + 1) % order.length];
@@ -3524,8 +3583,9 @@ export async function createOpenWorld(
       }
 
       // Movement & Flight Physics
+      const modalLocked = ctx.input.isWorldInputLocked() || Boolean(ctx.ui.isCaveModalOpen?.());
       let horizSpeed = 0;
-      if (!sittingOnBench && !rubModeActive) {
+      if (!sittingOnBench && !rubModeActive && !modalLocked) {
         if (flying) {
           const move = ctx.input.getMoveVector();
           const mag = Math.hypot(move.x, move.z);
@@ -3683,17 +3743,17 @@ export async function createOpenWorld(
       }
 
       // Combat Mode Switching, Attack Inputs, & Bazaar Fountain Healing Aura
-      const swMode = ctx.input.consumeSwitchCombatMode();
+      const swMode = modalLocked ? null : ctx.input.consumeSwitchCombatMode();
       if (swMode !== null) {
         combat.cycleMode(swMode === 'next' ? undefined : swMode);
       }
-      if (ctx.input.consumeAttack() && !sittingOnBench && !rubModeActive && !flying) {
+      if (!modalLocked && ctx.input.consumeAttack() && !sittingOnBench && !rubModeActive && !flying) {
         combat.triggerAttack();
       }
       if (Math.hypot(aladdin.position.x, aladdin.position.z) < 5.5 && combat.playerHp < combat.playerMaxHp) {
         combat.healFull();
       }
-      combat.update(dt, elapsed, sittingOnBench || rubModeActive || caveChallengeActive || aladdin.position.y > 4.5);
+      combat.update(dt, elapsed, sittingOnBench || rubModeActive || caveChallengeActive || modalLocked || aladdin.position.y > 4.5);
 
       // Determine Aladdin's Zelda-style Multi-Phase Locomotion & Combat State
       if (interactAnimTimer > 0) interactAnimTimer -= dt;
@@ -3874,16 +3934,16 @@ export async function createOpenWorld(
         }
       }
 
-      if (nearest && ctx.input.consumeInteract()) {
+      if (!modalLocked && nearest && ctx.input.consumeInteract()) {
         nearest.onTrigger();
       } else {
         ctx.input.consumeInteract();
       }
 
-      ctx.ui.setInteractPrompt(nearest && nearest.enabled() ? nearest.label : null);
+      ctx.ui.setInteractPrompt(!modalLocked && nearest && nearest.enabled() ? nearest.label : null);
 
       // Check direct 3D screen tap on interactive landmarks/NPCs
-      const tap = ctx.input.consumeTap();
+      const tap = modalLocked ? null : ctx.input.consumeTap();
       if (tap && !rubModeActive) {
         const tapW = ctx.input.forceLandscapeRotated ? window.innerHeight : window.innerWidth;
         const tapH = ctx.input.forceLandscapeRotated ? window.innerWidth : window.innerHeight;

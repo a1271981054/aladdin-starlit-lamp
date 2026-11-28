@@ -64,6 +64,8 @@ export interface WishCardOption {
   title: string;
   description: string;
   done?: boolean;
+  recommended?: boolean;
+  statusTag?: string;
 }
 
 export interface QuestInfo {
@@ -119,10 +121,11 @@ export interface GameUI {
   showSubtitle: (text: string, durationMs?: number) => void;
   setInteractPrompt: (label: string | null) => void;
   showRubOverlay: (visible: boolean, percent?: number) => void;
-  showWishModal: (options: WishCardOption[], onSelect: (id: string) => void) => void;
+  showWishModal: (options: WishCardOption[], onSelect: (id: string) => void, isCaveWish?: boolean) => void;
   hideWishModal: () => void;
   showCavePostcardModal: (opts: CavePostcardOptions) => void;
   hideCavePostcardModal: () => void;
+  isCaveModalOpen?: () => boolean;
   showStoryModal: (onContinue: () => void) => void;
   showFinaleModal: (
     choices: WishCardOption[],
@@ -165,6 +168,7 @@ export interface ChapterContext {
   state: {
     hasRoyalOutfit: boolean;
     useSavedGame?: boolean;
+    entryMode?: 'story' | 'saved' | 'cave_trial' | 'landmark';
   };
 }
 

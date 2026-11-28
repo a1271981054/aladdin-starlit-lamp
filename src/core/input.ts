@@ -31,6 +31,7 @@ export class InputController {
   public ascendHeld = false;
   private attackQueued = false;
   private switchCombatModeQueued: number | 'next' | null = null;
+  private worldInputLocked = false;
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
@@ -41,6 +42,7 @@ export class InputController {
   constructor(private readonly domElement: HTMLElement) {
     this.onKeyDownBound = (e) => {
       const code = e.code;
+      if (this.worldInputLocked) return;
       this.keys.add(code);
       if (code === 'KeyE' && !e.repeat) {
         this.interactQueued = true;
@@ -85,6 +87,7 @@ export class InputController {
         this.lastY = e.clientY;
         return;
       }
+      if (this.worldInputLocked) return;
       if (e.target !== this.domElement) return;
       if (this.cameraPointerId === null) {
         this.cameraPointerId = e.pointerId;
@@ -109,6 +112,7 @@ export class InputController {
         }
         return;
       }
+      if (this.worldInputLocked) return;
       if (this.cameraPointerId === e.pointerId) {
         this.lastX = e.clientX;
         this.lastY = e.clientY;
@@ -178,7 +182,40 @@ export class InputController {
     return this.touchSprint;
   }
 
+  public setWorldInputLocked(locked: boolean): void {
+    if (this.worldInputLocked === locked) return;
+    this.worldInputLocked = locked;
+    if (locked) {
+      this.clearTransientInputs();
+    }
+  }
+
+  public isWorldInputLocked(): boolean {
+    return this.worldInputLocked;
+  }
+
+  public clearTransientInputs(): void {
+    this.keys.clear();
+    this.interactQueued = false;
+    this.jumpQueued = false;
+    this.attackQueued = false;
+    this.switchCombatModeQueued = null;
+    this.tapQueued = null;
+    this.descendHeld = false;
+    this.ascendHeld = false;
+    this.sprintActive = false;
+    this.touchSprint = false;
+    this.walkHeld = false;
+    this.rawJoyX = 0;
+    this.rawJoyZ = 0;
+    this.joyX = 0;
+    this.joyZ = 0;
+    this.cameraPointerId = null;
+    this.dragMoved = false;
+  }
+
   public getMoveVector(): { x: number; z: number } {
+    if (this.worldInputLocked) return { x: 0, z: 0 };
     let x = this.joyX;
     let z = this.joyZ;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) z -= 1;
@@ -194,10 +231,12 @@ export class InputController {
   }
 
   public isSprinting(): boolean {
+    if (this.worldInputLocked) return false;
     return this.sprintActive || this.touchSprint;
   }
 
   public isSlowWalk(): boolean {
+    if (this.worldInputLocked) return false;
     return this.walkHeld;
   }
 
@@ -227,46 +266,67 @@ export class InputController {
   }
 
   public consumeInteract(): boolean {
-    if (!this.interactQueued) return false;
+    if (this.worldInputLocked || !this.interactQueued) {
+      this.interactQueued = false;
+      return false;
+    }
     this.interactQueued = false;
     return true;
   }
 
   public queueInteract(): void {
+    if (this.worldInputLocked) return;
     this.interactQueued = true;
   }
 
   public consumeJump(): boolean {
-    if (!this.jumpQueued) return false;
+    if (this.worldInputLocked || !this.jumpQueued) {
+      this.jumpQueued = false;
+      return false;
+    }
     this.jumpQueued = false;
     return true;
   }
 
   public queueJump(): void {
+    if (this.worldInputLocked) return;
     this.jumpQueued = true;
   }
 
   public queueAttack(): void {
+    if (this.worldInputLocked) return;
     this.attackQueued = true;
   }
 
   public consumeAttack(): boolean {
-    if (!this.attackQueued) return false;
+    if (this.worldInputLocked || !this.attackQueued) {
+      this.attackQueued = false;
+      return false;
+    }
     this.attackQueued = false;
     return true;
   }
 
   public queueSwitchCombatMode(mode: number | 'next' = 'next'): void {
+    if (this.worldInputLocked) return;
     this.switchCombatModeQueued = mode;
   }
 
   public consumeSwitchCombatMode(): number | 'next' | null {
+    if (this.worldInputLocked) {
+      this.switchCombatModeQueued = null;
+      return null;
+    }
     const val = this.switchCombatModeQueued;
     this.switchCombatModeQueued = null;
     return val;
   }
 
   public consumeTap(): { clientX: number; clientY: number } | null {
+    if (this.worldInputLocked) {
+      this.tapQueued = null;
+      return null;
+    }
     const t = this.tapQueued;
     this.tapQueued = null;
     return t;

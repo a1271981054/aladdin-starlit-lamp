@@ -144,10 +144,12 @@ const wishGrid = document.getElementById('wish-cards-grid')!;
 const storyModal = document.getElementById('story-modal')!;
 const btnStoryContinue = document.getElementById('btn-story-continue')!;
 const cavePostcardModal = document.getElementById('cave-postcard-modal')!;
+const cavePcEyebrow = document.getElementById('cave-pc-eyebrow')!;
 const cavePcTitle = document.getElementById('cave-pc-title')!;
 const cavePcSub = document.getElementById('cave-pc-sub')!;
 const caveResonanceBadge = document.getElementById('cave-resonance-badge')!;
 const cavePostcardGrid = document.getElementById('cave-postcard-grid')!;
+const caveActionsRow = cavePostcardModal.querySelector('.finale-actions')!;
 const btnCaveRetryWish = document.getElementById('btn-cave-retry-wish')!;
 const btnCaveContinue = document.getElementById('btn-cave-continue')!;
 const btnCaveExport = document.getElementById('btn-cave-export')!;
@@ -220,73 +222,108 @@ const ui: GameUI = {
     rubProgressFill.style.width = `${percent}%`;
     rubPercentText.textContent = `${percent}%`;
   },
-  showWishModal(options: WishCardOption[], onSelect: (id: string) => void) {
+  showWishModal(options: WishCardOption[], onSelect: (id: string) => void, isCaveWish = false) {
+    wishModal.dataset.caveWish = isCaveWish ? '1' : '0';
     wishGrid.innerHTML = '';
     for (const opt of options) {
       const btn = document.createElement('button');
-      btn.className = `wish-card-btn${opt.done ? ' done' : ''}`;
-      btn.innerHTML = `<h4>${opt.title}</h4><p>${opt.description}</p>`;
+      btn.className = `wish-card-btn${opt.done ? ' done' : ''}${opt.recommended ? ' recommended' : ''}`;
+      const tagHtml = opt.statusTag
+        ? `<span class="wish-status-tag${opt.done ? ' is-done' : opt.recommended ? ' is-rec' : ''}">${opt.statusTag}</span>`
+        : '';
+      btn.innerHTML = `<div class="wish-card-head"><h4>${opt.title}</h4>${tagHtml}</div><p>${opt.description}</p>`;
       btn.onclick = () => onSelect(opt.id);
       wishGrid.appendChild(btn);
     }
     wishModal.classList.remove('hidden');
+    syncModalInputLock();
   },
   hideWishModal() {
     wishModal.classList.add('hidden');
+    wishModal.dataset.caveWish = '0';
+    syncModalInputLock();
   },
   showCavePostcardModal(opts: CavePostcardOptions) {
+    const doneCount = (opts.windDone ? 1 : 0) + (opts.lightDone ? 1 : 0);
+    const bothDone = opts.windDone && opts.lightDone;
+    cavePcEyebrow.textContent = bothDone
+      ? '✦ 奇迹狮窟 · 双线全亮（2/2）'
+      : `✦ 奇迹狮窟 · 旅途明信片（${doneCount}/2）`;
     cavePcTitle.textContent =
       opts.justCompleted === 'wind'
-        ? '✦ 借风而行：你从狮首眼眶飞出了洞窟！'
-        : '✦ 借光引路：你点亮铜镜壁画走出了密室！';
-    cavePcSub.textContent =
-      opts.windDone && opts.lightDone
-        ? '风铃的半句旋律与密室壁画上的秘密在你心中连成一线，两条路都已经点亮。'
-        : '自由飞毯已认你为主人！另一条未曾选过的路仍藏着灯神的旧日线索，随时可回到灯前换一个愿望。';
-    caveResonanceBadge.classList.toggle('hidden', !(opts.windDone && opts.lightDone));
+        ? `✦ 借风而行：你从狮首眼眶飞出了洞窟！（${doneCount}/2）`
+        : `✦ 借光引路：你走出了秘宝密室！（${doneCount}/2）`;
+    cavePcSub.textContent = bothDone
+      ? '风铃与壁画的秘密已在心中连成一线！可前往月光露台继续主线，也可随时回灯重温。'
+      : opts.windDone
+      ? '自由飞毯已认你为主人！另一条未探索的「借光」路线仍待尝试，点击下方即可回灯换愿。'
+      : '自由飞毯已认你为主人！另一条未探索的「借风」路线仍待尝试，点击下方即可回灯换愿。';
+    caveResonanceBadge.classList.toggle('hidden', !bothDone);
     cavePostcardGrid.innerHTML = `
       <div class="pc-slot${opts.windDone ? '' : ' locked'}">
         <div class="pc-img-wrap">
           <img src="./ui/postcard_wind.jpg" alt="风之路" />
-          <span class="pc-tag">${opts.windDone ? '✔ 已点亮 · 借风之路' : '？ 未探索线索'}</span>
+          <span class="pc-tag">${opts.windDone ? '✔ 已通关 · 借风之路' : '✧ 未探索 · 借风线索'}</span>
         </div>
         <div class="pc-slot-body">
-          <h4>飞毯掠过狮首与旧风铃</h4>
+          <h4>${opts.windDone ? '飞毯掠过狮首与旧风铃' : '未探索 · 乘风高飞出口'}</h4>
           <p>${
             opts.windDone
               ? '乘上升气流穿过高环飞出狮首眼眶，俯瞰阿格拉巴夜市，旧风铃唤醒了灯神的半句旋律。'
-              : '线索：石门上方蓝布条正顺风飘向狮首高窗，若向灯神“借一阵风”，或许能乘飞毯迎风而上……'
+              : '操作线索：洞口高窗风幕涌动，回灯前向灯神「借一阵风」，驾飞毯穿过两道高空光环即可冲出。'
           }</p>
         </div>
       </div>
       <div class="pc-slot${opts.lightDone ? '' : ' locked'}">
         <div class="pc-img-wrap">
           <img src="./ui/postcard_light.jpg" alt="光之路" />
-          <span class="pc-tag">${opts.lightDone ? '✔ 已点亮 · 借光之路' : '？ 未探索线索'}</span>
+          <span class="pc-tag">${opts.lightDone ? '✔ 已通关 · 借光之路' : '✧ 未探索 · 借光线索'}</span>
         </div>
         <div class="pc-slot-body">
-          <h4>青铜古镜与自由灯神壁画</h4>
+          <h4>${opts.lightDone ? '青铜古镜与自由灯神壁画' : '未探索 · 古镜光束密道'}</h4>
           <p>${
             opts.lightDone
               ? '转动两面铜镜点亮月牙石阶，发现壁画中未戴金镯前的灯神，手里正握着相同的风铃。'
-              : '线索：铜镜底座闪烁着月牙微光，若求灯神“照亮藏起来的路”，墙背或许藏着另一个秘密……'
+              : '操作线索：底座旁立有青铜古镜，回灯前求灯神「照亮藏起来的路」，校准铜镜即可开启侧门。'
           }</p>
         </div>
       </div>
     `;
+
+    if (bothDone) {
+      btnCaveContinue.textContent = '✦ 前往月光露台（继续主线）';
+      btnCaveContinue.className = 'btn-primary btn-highlight';
+      btnCaveRetryWish.textContent = '✦ 回灯重温双愿';
+      btnCaveRetryWish.className = 'btn-secondary';
+      caveActionsRow.append(btnCaveContinue, btnCaveRetryWish, btnCaveExport);
+    } else {
+      btnCaveRetryWish.textContent = opts.windDone ? '✦ 试试借光' : '✦ 试试借风';
+      btnCaveRetryWish.className = 'btn-primary btn-highlight';
+      btnCaveContinue.textContent = '先去月光露台';
+      btnCaveContinue.className = 'btn-secondary';
+      caveActionsRow.append(btnCaveRetryWish, btnCaveContinue, btnCaveExport);
+    }
+
     btnCaveRetryWish.onclick = () => {
       cavePostcardModal.classList.add('hidden');
+      syncModalInputLock();
       opts.onRetryWish();
     };
     btnCaveContinue.onclick = () => {
       cavePostcardModal.classList.add('hidden');
+      syncModalInputLock();
       opts.onContinueTerrace();
     };
     btnCaveExport.onclick = opts.onExportPostcard;
     cavePostcardModal.classList.remove('hidden');
+    syncModalInputLock();
   },
   hideCavePostcardModal() {
     cavePostcardModal.classList.add('hidden');
+    syncModalInputLock();
+  },
+  isCaveModalOpen() {
+    return isCaveModalInputLocked();
   },
   showStoryModal(onContinue: () => void) {
     storyModal.classList.remove('hidden');
@@ -573,6 +610,7 @@ async function enterOpenWorld(
   // When launching Cave Trial or Landmark from Title Screen, hydrate any existing save first so main progress is never wiped
   const hydrateExistingSave = mode === 'saved' || ((mode === 'cave_trial' || mode === 'landmark') && hasSaveData());
   gameState.useSavedGame = hydrateExistingSave;
+  gameState.entryMode = mode;
 
   if (!activeWorld) {
     try {
@@ -1025,7 +1063,10 @@ btnHome.addEventListener('click', () => {
   hud.classList.add('hidden');
   closeWorldMap();
   questBoardModal.classList.add('hidden');
+  wishModal.classList.add('hidden');
+  wishModal.dataset.caveWish = '0';
   cavePostcardModal.classList.add('hidden');
+  syncModalInputLock();
   titleScreen.classList.remove('hidden');
 });
 
@@ -1039,6 +1080,26 @@ let jumpPointerId: number | null = null;
 let joyOriginX = 0;
 let joyOriginY = 0;
 const JOY_DEADZONE = 0.18;
+
+function isCaveModalInputLocked(): boolean {
+  const caveWishOpen = !wishModal.classList.contains('hidden') && wishModal.dataset.caveWish === '1';
+  const postcardOpen = !cavePostcardModal.classList.contains('hidden');
+  return caveWishOpen || postcardOpen;
+}
+
+function syncModalInputLock(): void {
+  const locked = isCaveModalInputLocked();
+  input.setWorldInputLocked(locked);
+  if (locked) {
+    joyPointerId = null;
+    descendPointerId = null;
+    jumpPointerId = null;
+    touchJoystick.classList.remove('is-active');
+    touchJoystick.style.transform = 'translate(0px, 0px)';
+    joyKnob.style.transform = 'translate(0px, 0px)';
+    btnTouchSprint.classList.remove('active');
+  }
+}
 
 function updateJoystickFromPointer(clientX: number, clientY: number): void {
   const rect = touchJoystick.getBoundingClientRect();
@@ -1070,6 +1131,7 @@ function updateJoystickFromPointer(clientX: number, clientY: number): void {
 joyTouchZone.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  if (input.isWorldInputLocked()) return;
   if (joyPointerId !== null || e.pointerId === descendPointerId || e.pointerId === jumpPointerId) return;
   joyPointerId = e.pointerId;
   try {
@@ -1121,18 +1183,21 @@ window.addEventListener('pointercancel', resetJoy);
 btnCombatMode.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  if (input.isWorldInputLocked()) return;
   input.queueSwitchCombatMode('next');
 });
 
 btnTouchAttack.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  if (input.isWorldInputLocked()) return;
   input.queueAttack();
 });
 
 btnTouchDescend.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  if (input.isWorldInputLocked()) return;
   if (descendPointerId === null) {
     descendPointerId = e.pointerId;
     try {
@@ -1157,6 +1222,7 @@ window.addEventListener('pointercancel', releaseDescend);
 btnTouchSprint.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  if (input.isWorldInputLocked()) return;
   const active = input.toggleTouchSprint();
   btnTouchSprint.classList.toggle('active', active);
 });
@@ -1164,12 +1230,14 @@ btnTouchSprint.addEventListener('pointerdown', (e) => {
 btnTouchCarpet.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  if (input.isWorldInputLocked()) return;
   activeWorld?.toggleCarpetFlight();
 });
 
 btnTouchJump.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  if (input.isWorldInputLocked()) return;
   if (jumpPointerId === null) {
     jumpPointerId = e.pointerId;
     try {
