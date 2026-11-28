@@ -419,6 +419,32 @@
           </div>
         </div>
       </div>
+
+      <!-- 10. Portrait Fullscreen-Landscape Recommendation Modal -->
+      <div
+        id="portrait-landscape-modal"
+        class="modal-overlay portrait-tip-overlay hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="portrait-tip-title"
+      >
+        <div class="modal-card portrait-tip-card">
+          <button id="btn-portrait-close" class="portrait-tip-close" type="button" aria-label="关闭提示">✕</button>
+          <div class="portrait-tip-art">
+            <img src="./ui/btn_landscape.png" alt="" draggable="false" />
+            <img src="./ui/btn_fullscreen.png" alt="" draggable="false" />
+          </div>
+          <p class="modal-eyebrow">✦ 最佳视野建议</p>
+          <h2 id="portrait-tip-title" class="modal-title">建议开启全屏横屏游玩</h2>
+          <p class="portrait-tip-desc">
+            横屏全屏视野更开阔，能完整欣赏阿格拉巴沙海与秘宝狮窟，摇杆与技能操作也更顺手。
+          </p>
+          <div class="portrait-tip-actions">
+            <button id="btn-portrait-go-landscape" class="btn-primary" type="button">一键全屏横屏</button>
+            <button id="btn-portrait-dismiss" class="btn-secondary" type="button">继续竖屏游玩</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script type="module" src="./src/main.ts"></script>

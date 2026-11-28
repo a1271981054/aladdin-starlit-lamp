@@ -138,6 +138,10 @@ const finaleChoices = document.getElementById('finale-choices')!;
 const finaleActions = document.getElementById('finale-actions')!;
 const btnSavePostcard = document.getElementById('btn-save-postcard')!;
 const btnReplay = document.getElementById('btn-replay')!;
+const portraitLandscapeModal = document.getElementById('portrait-landscape-modal')!;
+const btnPortraitClose = document.getElementById('btn-portrait-close')!;
+const btnPortraitGoLandscape = document.getElementById('btn-portrait-go-landscape')!;
+const btnPortraitDismiss = document.getElementById('btn-portrait-dismiss')!;
 
 let subtitleTimer: number | null = null;
 let activeWorld: OpenWorldController | null = null;
@@ -146,6 +150,7 @@ let lastInv: InventoryState | null = null;
 let activeQbTab: 'main' | 'side' = 'main';
 let loadToken = 0;
 let lastClockPhase: 'day' | 'night' = 'day';
+let portraitPromptDismissed = false;
 
 function captureCanvasDataUrl(): string {
   if (activeWorld) {
@@ -427,6 +432,7 @@ async function enterOpenWorld(
   ui.hideCavePostcardModal();
   ui.hideFinaleModal();
   ui.showRubOverlay(false);
+  portraitLandscapeModal.classList.add('hidden');
   mapModal.classList.add('hidden');
   questBoardModal.classList.add('hidden');
   subtitleBar.classList.add('hidden');
@@ -476,6 +482,7 @@ async function enterOpenWorld(
 
   loadingScreen.classList.add('hidden');
   hud.classList.remove('hidden');
+  syncPortraitPrompt();
 }
 
 // --- Bind Title & HUD Events ---
@@ -639,6 +646,63 @@ function syncDisplayModeButtons(): void {
   btnTitleLandscape.textContent = forceLand ? '⟳ 恢复竖屏' : isLandscape ? '⟳ 横屏已开启' : '⟳ 横屏模式';
 }
 
+function syncPortraitPrompt(): void {
+  const isPortrait = window.innerHeight > window.innerWidth && !document.body.classList.contains('force-landscape');
+  const isLoading = !loadingScreen.classList.contains('hidden');
+  const shouldShow = isPortrait && !portraitPromptDismissed && !isLoading;
+  portraitLandscapeModal.classList.toggle('hidden', !shouldShow);
+}
+
+function dismissPortraitPrompt(): void {
+  portraitPromptDismissed = true;
+  portraitLandscapeModal.classList.add('hidden');
+}
+
+async function enterFullscreenLandscapeFromPrompt(): Promise<void> {
+  dismissPortraitPrompt();
+  const root = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
+  const orient = screen.orientation as ScreenOrientation & {
+    lock?: (o: string) => Promise<void>;
+  };
+
+  let enteredFs = Boolean(getDocFullscreenElement());
+  if (!enteredFs) {
+    try {
+      if (root.requestFullscreen) {
+        await withTimeout(root.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions), 350);
+        enteredFs = Boolean(getDocFullscreenElement());
+      } else if (root.webkitRequestFullscreen) {
+        await Promise.resolve(root.webkitRequestFullscreen());
+        enteredFs = Boolean(getDocFullscreenElement());
+      }
+    } catch {
+      enteredFs = false;
+    }
+  }
+  if (!enteredFs) {
+    document.body.classList.add('immersive-fs');
+    window.scrollTo(0, 1);
+  }
+
+  let lockedNatively = false;
+  if (window.innerHeight > window.innerWidth) {
+    try {
+      if (orient?.lock) {
+        await withTimeout(orient.lock('landscape'), 300);
+        lockedNatively = window.innerWidth > window.innerHeight;
+      }
+    } catch {
+      lockedNatively = false;
+    }
+  }
+  if ((!lockedNatively || window.innerHeight >= window.innerWidth) && window.innerHeight > window.innerWidth) {
+    document.body.classList.add('force-landscape');
+  }
+
+  resizeViewport();
+  ui.showSubtitle('✦ 已开启全屏横屏视野！', 2800);
+}
+
 function resizeViewport(): void {
   const { w, h, forced } = getLogicalViewport();
   input.forceLandscapeRotated = forced;
@@ -648,6 +712,7 @@ function resizeViewport(): void {
     activeWorld.camera.updateProjectionMatrix();
   }
   syncDisplayModeButtons();
+  syncPortraitPrompt();
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -767,6 +832,12 @@ btnLandscape.addEventListener('click', () => void toggleLandscapeMode());
 btnTitleLandscape.addEventListener('click', () => void toggleLandscapeMode());
 btnZen.addEventListener('click', () => setZenMode(!document.body.classList.contains('zen-mode')));
 btnZenExit.addEventListener('click', () => setZenMode(false));
+btnPortraitClose.addEventListener('click', dismissPortraitPrompt);
+btnPortraitDismiss.addEventListener('click', dismissPortraitPrompt);
+portraitLandscapeModal.addEventListener('click', (e) => {
+  if (e.target === portraitLandscapeModal) dismissPortraitPrompt();
+});
+btnPortraitGoLandscape.addEventListener('click', () => void enterFullscreenLandscapeFromPrompt());
 
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
@@ -897,6 +968,8 @@ interactPrompt.addEventListener('click', (e) => {
 
 window.addEventListener('resize', resizeViewport);
 window.addEventListener('orientationchange', resizeViewport);
+window.visualViewport?.addEventListener('resize', resizeViewport);
+window.matchMedia?.('(orientation: portrait)').addEventListener?.('change', resizeViewport);
 document.addEventListener('fullscreenchange', resizeViewport);
 document.addEventListener('webkitfullscreenchange', resizeViewport);
 resizeViewport();

@@ -1066,6 +1066,74 @@ body.zen-mode #hud {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
 }
 
+/* Portrait Fullscreen-Landscape Recommendation Modal */
+.portrait-tip-overlay {
+  z-index: 70;
+}
+
+.portrait-tip-card {
+  position: relative;
+  max-width: 340px;
+  text-align: center;
+  padding: 24px 20px 20px;
+}
+
+.portrait-tip-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  appearance: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 210, 125, 0.58);
+  background: rgba(18, 27, 60, 0.94);
+  color: #ffe9aa;
+  font-size: 14px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.portrait-tip-close:active {
+  transform: scale(0.92);
+}
+
+.portrait-tip-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-bottom: 10px;
+}
+
+.portrait-tip-art img {
+  width: 54px;
+  height: 54px;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 12px rgba(78, 242, 255, 0.28));
+}
+
+.portrait-tip-desc {
+  font-size: 13px;
+  line-height: 1.58;
+  color: #e8dec8;
+  margin: 8px 0 18px;
+}
+
+.portrait-tip-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.portrait-tip-actions .btn-primary,
+.portrait-tip-actions .btn-secondary {
+  width: 100%;
+}
+
 /* Quest & Activity Board Modal */
 .quest-board-card {
   max-width: 720px;
