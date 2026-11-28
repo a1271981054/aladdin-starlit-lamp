@@ -1478,6 +1478,7 @@ export async function createOpenWorld(
   let windSafeYaw = Math.atan2(76.0 - 81.5, -10.5 - -15.5);
   let windGateHintCooldown = 0;
   let palaceTruthRevealed = false;
+  let palaceChoiceHintShown = false;
   let finaleChoice: 'free_genie' | 'bless_city' | null = null;
   let banditsDefeated = 0;
   let sentinelsDefeated = 0;
@@ -1773,7 +1774,7 @@ export async function createOpenWorld(
         id: 'm5_herb',
         category: 'main',
         title: '集市采集【星夜安眠草】',
-        description: '在集市西侧草药商摊位挑选安眠星草，为智取神灯做好准备。',
+        description: '可在集市西侧草药商摊位挑选安眠星草用于智取魔法师（也可直赴白玉王宫高窗潜入、辨真灯或正面突破）。',
         targetX: -11,
         targetZ: 9,
         current: hasHerb ? 1 : 0,
@@ -1785,7 +1786,7 @@ export async function createOpenWorld(
         id: 'm6_palace',
         category: 'main',
         title: '白玉王宫智夺或力克神灯',
-        description: '登上北方大理石王宫庭院，用安眠草智取，或用弯刀/拳脚/秘法正面击败魔导师暗影重掌神灯！',
+        description: '登上北方白玉王宫：可选【智取】（用安眠草 / 乘飞毯高窗潜入 / 圣坛凝光辨真灯），或【正面突破】击败魔导师暗影！',
         targetX: 0,
         targetZ: -61,
         current: magicianAsleep || storyStage >= 5 ? 1 : 0,
@@ -1909,6 +1910,21 @@ export async function createOpenWorld(
   function refreshAutoTrackedMainQuest(): void {
     const quests = buildQuests();
     const cur = quests.find((q) => q.id === trackedQuestId);
+    const palaceDone = magicianAsleep || storyStage >= 5;
+
+    // Never overwrite manual active side-quest tracking every frame.
+    if (cur && cur.category === 'side' && !cur.completed) {
+      return;
+    }
+
+    const dawnQuest = quests.find((q) => q.id === 'm7_dawn');
+    if (palaceDone && dawnQuest && !dawnQuest.completed) {
+      if (!cur || cur.completed || cur.category === 'main') {
+        trackedQuestId = 'm7_dawn';
+      }
+      return;
+    }
+
     if (!cur || cur.completed) {
       const nextMain = quests.find((q) => q.category === 'main' && !q.completed);
       const nextSide = quests.find((q) => !q.completed);
@@ -1917,6 +1933,7 @@ export async function createOpenWorld(
   }
 
   function saveNow(quiet = true): void {
+    refreshAutoTrackedMainQuest();
     const quests = buildQuests();
     writeSaveData({
       version: 1,
@@ -2119,6 +2136,7 @@ export async function createOpenWorld(
         chestEntities[idx].beacon.visible = false;
       }
     }
+    refreshAutoTrackedMainQuest();
     syncPlayerEquipment();
     const isContinueSavedEntry = !ctx.state.entryMode || ctx.state.entryMode === 'saved';
     if (pendingCavePostcardRoute && !caveChallengeActive) {
@@ -3000,8 +3018,26 @@ export async function createOpenWorld(
       }
     },
     {
+      id: 'prop_palace_tactics_notice',
+      label: '✦ 查看王宫破局抉择：【智取】或【正面突破】',
+      pos: new THREE.Vector3(0, 2.8, -51.5),
+      radius: 4.6,
+      mesh: palaceRamp,
+      enabled: () => storyStage >= 3 && storyStage <= 4 && !magicianAsleep,
+      onTrigger: () => {
+        interactAnimTimer = 0.5;
+        ctx.audio.playChime(1.8);
+        ctx.ui.showSubtitle(
+          hasHerb
+            ? '✦ 王宫抉择：【智取】可找魔法师用星夜安眠草、乘飞毯潜入西侧高窗或圣坛凝光辨真灯；【正面突破】可直接按攻击键击败魔导师暗影！'
+            : '✦ 王宫抉择：【智取】乘飞毯从西侧高窗潜入 / 圣坛星光辨真灯 / 回集市采安眠草；【正面突破】直接攻击击败魔导师暗影！',
+          4800
+        );
+      }
+    },
+    {
       id: 'prop_palace_window_stealth',
-      label: '借风从高窗潜入藏宝殿夺灯',
+      label: '✦ 【智取·高窗奇袭】借风从高窗潜入藏宝殿夺灯',
       pos: new THREE.Vector3(-15, 10.5, -75),
       radius: 5.2,
       mesh: princess,
@@ -3016,8 +3052,9 @@ export async function createOpenWorld(
         aladdin.rotation.y = Math.PI;
         alignBehindPlayerCamera();
         syncPlayerEquipment();
-        ctx.audio.playSummon();
         skyAtmo.setMood('dawn');
+        updateUI(lastElapsed);
+        ctx.audio.playSummon();
         saveNow();
         const msg = '✦ 借风奇袭成功！你从高窗悄然滑入藏宝殿背身夺回了神灯！去北方露台见公主吧！';
         ctx.audio.playVoice('aladdin_palace_stealth', msg);
@@ -3027,7 +3064,7 @@ export async function createOpenWorld(
     {
       id: 'prop_palace_lamps_reveal',
       get label() {
-        return palaceTruthRevealed ? '拾起星光映出的真神灯' : '凝聚星光辨认三盏真假神灯';
+        return palaceTruthRevealed ? '✦ 【智取·夺回真灯】拾起星光映出的真神灯' : '✦ 【智取·星光辨灯】凝聚星光辨认三盏真假神灯';
       },
       pos: new THREE.Vector3(0, 3.5, -67),
       radius: 4.2,
@@ -3048,8 +3085,9 @@ export async function createOpenWorld(
           storyStage = 5;
           hasLamp = true;
           syncPlayerEquipment();
-          ctx.audio.playSummon();
           skyAtmo.setMood('dawn');
+          updateUI(lastElapsed);
+          ctx.audio.playSummon();
           saveNow();
           const msg = '✦ 智辨真灯成功！魔法师大惊失措溃退，破晓照亮王宫，快去北方露台与公主相会！';
           ctx.audio.playVoice('aladdin_palace_win', msg);
@@ -3060,7 +3098,9 @@ export async function createOpenWorld(
     {
       id: 'npc_magician_palace',
       get label() {
-        return hasHerb ? '用【星夜安眠草】智取神灯' : '正面抢夺神灯';
+        return hasHerb
+          ? '✦ 【智取·安眠药草】用星夜安眠草迷晕魔法师夺灯'
+          : '⚔ 【正面突破】迎战魔导师暗影（或改走圣坛辨灯/西侧高窗智取）';
       },
       pos: new THREE.Vector3(0, 2.8, -61),
       radius: 4.8,
@@ -3073,16 +3113,20 @@ export async function createOpenWorld(
           ctx.audio.playVoice('magician_palace_alert');
           aladdin.position.z += 3.2;
           skyAtmo.spawnDust(0, 3.5, -60, 12, false);
-          ctx.ui.showSubtitle('魔法师警觉地挥退了你！你可以回集市采【星夜安眠草】，或驾飞毯飞向西侧高窗，或用星光辨别圣坛三盏神灯！', 4600);
+          ctx.ui.showSubtitle(
+            '魔法师警觉地挥退了你！正面突破请直接攻击击败魔导师暗影；智取可回集市采【星夜安眠草】、飞向西侧高窗或前去圣坛辨真灯！',
+            4800
+          );
           return;
         }
         magicianAsleep = true;
         storyStage = 5;
         hasLamp = true;
         syncPlayerEquipment();
+        skyAtmo.setMood('dawn');
+        updateUI(lastElapsed);
         ctx.audio.playSummon();
         ctx.audio.playVoice('magician_sleep');
-        skyAtmo.setMood('dawn');
         skyAtmo.spawnDust(0, 3.8, -61, 16, true);
         saveNow();
         ctx.ui.showSubtitle('魔法师闻到紫罗兰安眠草沉沉睡去！晨曦照亮白玉王宫，快去北方露台与公主相会！', 4400);
@@ -3200,7 +3244,15 @@ export async function createOpenWorld(
     alignBehindPlayerCamera();
     syncPlayerEquipment();
     updateUI(0);
-    ctx.ui.showSubtitle(`✦ 已快速传送至【${pin.label}】`, 2200);
+    if (pinId === 'palace' && !magicianAsleep && storyStage <= 4) {
+      palaceChoiceHintShown = true;
+      ctx.ui.showSubtitle(
+        '✦ 已抵白玉王宫！可选【智取】（安眠草 / 飞毯高窗 / 圣坛辨真灯）或【正面突破】（直击魔导师暗影）！',
+        4600
+      );
+    } else {
+      ctx.ui.showSubtitle(`✦ 已快速传送至【${pin.label}】`, 2200);
+    }
   }
 
   function jumpToChapterBeat(id: ChapterId): void {
@@ -3295,6 +3347,7 @@ export async function createOpenWorld(
         hasLamp = true;
         skyAtmo.setMood('dawn');
         syncPlayerEquipment();
+        updateUI(lastElapsed);
         ctx.ui.showSubtitle('✦ 正面击败魔导师暗影！破晓晨曦照亮白玉王宫，神灯重回掌心！', 4600);
       }
       saveNow();
@@ -3412,6 +3465,11 @@ export async function createOpenWorld(
       pendingCavePostcardRoute,
       modalLocked: Boolean(ctx.ui.isCaveModalOpen?.()),
       storyStage,
+      trackedQuestId,
+      hasHerb,
+      magicianAsleep,
+      objectiveX: ox,
+      objectiveZ: oz,
       gold,
       hp: Math.round(combat.playerHp),
       combatMode: combat.mode,
@@ -3552,6 +3610,19 @@ export async function createOpenWorld(
         if (!c.opened) {
           c.beacon.rotation.y = elapsed * 2.2;
           c.beacon.position.y = c.y + 1.55 + Math.sin(elapsed * 3.0 + c.x) * 0.14;
+        }
+      }
+
+      // Show clear tactical choice prompt once on arriving at White Marble Palace stairs/courtyard
+      if (!magicianAsleep && storyStage >= 3 && storyStage <= 4) {
+        if (!palaceChoiceHintShown && aladdin.position.z < -41 && Math.abs(aladdin.position.x) < 25) {
+          palaceChoiceHintShown = true;
+          ctx.ui.showSubtitle(
+            '✦ 已抵白玉王宫前！可选【智取】（星夜安眠草 / 飞毯高窗潜入 / 圣坛凝光辨真灯）或【正面突破】（攻击魔导师暗影）！',
+            4800
+          );
+        } else if (aladdin.position.z > -28) {
+          palaceChoiceHintShown = false;
         }
       }
 
