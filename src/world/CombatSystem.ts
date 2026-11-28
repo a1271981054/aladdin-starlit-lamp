@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { animateCharacter, type AnimState } from '../core/animator';
 import { createAladdinMesh } from '../core/builders';
-import { loadModelOrFallback, type RigData } from '../core/modelLoader';
+import { loadModelOrFallback, loadPropMeshRaw, type RigData } from '../core/modelLoader';
 import { resolveHorizontalCollisions, type CharacterBody, type PhysicsWorld } from '../core/physics';
 import type { CombatMode } from '../core/types';
 import type { ProceduralAudio } from '../core/audio';
@@ -82,34 +82,45 @@ const MODE_ORDER: CombatMode[] = ['scimitar', 'unarmed', 'magic'];
 
 export function createScimitarMesh(): THREE.Group {
   const sword = new THREE.Group();
-  const goldMat = new THREE.MeshStandardMaterial({
-    color: 0xf4c356,
-    metalness: 0.85,
-    roughness: 0.22
+  const darkGripMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2316,
+    metalness: 0.15,
+    roughness: 0.72
+  });
+  const bronzeMat = new THREE.MeshStandardMaterial({
+    color: 0xdca842,
+    metalness: 0.84,
+    roughness: 0.28
   });
   const bladeMat = new THREE.MeshStandardMaterial({
-    color: 0xe2f4ff,
-    metalness: 0.88,
+    color: 0xeaf4ff,
+    metalness: 0.9,
     roughness: 0.16,
-    emissive: 0x1c4a6b,
-    emissiveIntensity: 0.28
+    emissive: 0x163854,
+    emissiveIntensity: 0.2
   });
 
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.15, 8), goldMat);
-  grip.position.y = 0.04;
-  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.024, 0.036), goldMat);
-  guard.position.y = 0.12;
+  const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), bronzeMat);
+  pommel.position.y = -0.04;
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.02, 0.145, 10), darkGripMat);
+  grip.position.y = 0.035;
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.024, 0.036), bronzeMat);
+  guard.position.y = 0.115;
 
-  const lowerBlade = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.36, 0.012), bladeMat);
-  lowerBlade.position.set(0, 0.31, 0);
-  const upperBlade = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.28, 0.01), bladeMat);
-  upperBlade.position.set(0, 0.60, 0.055);
-  upperBlade.rotation.x = 0.34;
-  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.14, 4), bladeMat);
-  tip.position.set(0, 0.77, 0.12);
-  tip.rotation.x = 0.5;
+  const lowerBlade = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.30, 0.011), bladeMat);
+  lowerBlade.position.set(0, 0.27, 0.008);
+  lowerBlade.rotation.x = 0.06;
+  const midBlade = new THREE.Mesh(new THREE.BoxGeometry(0.030, 0.24, 0.010), bladeMat);
+  midBlade.position.set(0, 0.51, 0.048);
+  midBlade.rotation.x = 0.28;
+  const upperBlade = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.20, 0.009), bladeMat);
+  upperBlade.position.set(0, 0.69, 0.125);
+  upperBlade.rotation.x = 0.54;
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.13, 4), bladeMat);
+  tip.position.set(0, 0.81, 0.205);
+  tip.rotation.x = 0.72;
 
-  sword.add(grip, guard, lowerBlade, upperBlade, tip);
+  sword.add(pommel, grip, guard, lowerBlade, midBlade, upperBlade, tip);
   return sword;
 }
 
@@ -201,6 +212,7 @@ export class CombatSystem {
   private outOfCombatTimer = 0;
   private comboWindowTimer = 0;
   private attackHitApplied = false;
+  private attackVfxTriggered = false;
   private currentSwingState: AnimState | null = null;
   private enemies: EnemyEntity[] = [];
   private vfxList: ActiveSlashVfx[] = [];
@@ -234,14 +246,22 @@ export class CombatSystem {
     );
     this.attachHandGear();
     this.syncHandGearVisibility();
+    void loadPropMeshRaw('scimitar').then((loaded) => {
+      if (!loaded) return;
+      this.scimitarMesh.clear();
+      for (const ch of [...loaded.children]) {
+        this.scimitarMesh.add(ch);
+      }
+      this.scimitarMesh.userData.isTripoScimitar = true;
+    });
   }
 
   private attachHandGear(): void {
     const rig = this.aladdin.userData.rig as RigData | undefined;
     const rHand = rig?.bones['R_Hand'];
     if (rHand) {
-      this.scimitarMesh.position.set(0.02, 0.04, 0.02);
-      this.scimitarMesh.rotation.set(Math.PI * 0.48, 0, -0.15);
+      this.scimitarMesh.position.set(0.012, 0.055, 0.022);
+      this.scimitarMesh.rotation.set(Math.PI * 0.34, 0, -0.18);
       rHand.add(this.scimitarMesh);
       this.magicCrystal.position.set(0, 0.08, 0.02);
       rHand.add(this.magicCrystal);
@@ -334,7 +354,8 @@ export class CombatSystem {
       firstTelegraphShown: this.firstTelegraphShown,
       firstDodgeShown: this.firstDodgeShown,
       firstHitShown: this.firstHitShown,
-      nearestBanditDist: Number(this.nearestBanditDist.toFixed(2))
+      nearestBanditDist: Number(this.nearestBanditDist.toFixed(2)),
+      scimitarSource: this.scimitarMesh.userData.isTripoScimitar ? 'tripo_glb' : 'procedural_fallback'
     };
   }
 
@@ -346,6 +367,10 @@ export class CombatSystem {
     this.mode = MODE_ORDER[nextIdx];
     this.comboStep = 0;
     this.comboWindowTimer = 0;
+    this.attackTimer = 0;
+    this.attackHitApplied = false;
+    this.attackVfxTriggered = false;
+    this.currentSwingState = null;
     this.syncHandGearVisibility();
     const labels: Record<CombatMode, string> = {
       scimitar: '⚔ 切换战斗流派：【皇家弯刀三连斩】',
@@ -487,10 +512,11 @@ export class CombatSystem {
     }
 
     this.comboStep = this.comboWindowTimer > 0 ? (this.comboStep % 3) + 1 : 1;
-    this.attackDuration = this.mode === 'magic' ? 0.38 : this.mode === 'unarmed' ? 0.30 : 0.34;
+    this.attackDuration = this.mode === 'magic' ? 0.38 : this.mode === 'unarmed' ? 0.34 : 0.36;
     this.attackTimer = this.attackDuration;
     this.comboWindowTimer = 0.85;
     this.attackHitApplied = false;
+    this.attackVfxTriggered = false;
 
     // Slight forward combat lunge
     const fwdX = Math.sin(this.aladdin.rotation.y);
@@ -502,15 +528,12 @@ export class CombatSystem {
     if (this.mode === 'scimitar') {
       this.currentSwingState =
         this.comboStep === 1 ? 'attack_sword_1' : this.comboStep === 2 ? 'attack_sword_2' : 'attack_sword_3';
-      this.cb.audio.playSwordSlash(this.comboStep);
-      this.spawnSlashVfx(this.comboStep === 3 ? 'spin' : 'arc', 0xffdb78);
     } else if (this.mode === 'unarmed') {
       this.currentSwingState =
         this.comboStep === 1 ? 'attack_unarmed_1' : this.comboStep === 2 ? 'attack_unarmed_2' : 'attack_unarmed_3';
-      this.cb.audio.playPunchImpact(this.comboStep === 3);
-      this.spawnSlashVfx(this.comboStep === 3 ? 'spin' : 'ring', 0xff9e44);
     } else {
       this.currentSwingState = 'attack_magic';
+      this.attackVfxTriggered = true;
       this.cb.audio.playMagicCast(this.comboStep === 3);
       if (this.comboStep === 3) {
         this.spawnSlashVfx('spin', 0x52f2ff);
@@ -738,7 +761,18 @@ export class CombatSystem {
 
     if (this.attackTimer > 0) {
       this.attackTimer = Math.max(0, this.attackTimer - dt);
-      if (!this.attackHitApplied && this.mode !== 'magic' && this.attackTimer <= this.attackDuration * 0.72) {
+      const progress = 1 - this.attackTimer / Math.max(0.05, this.attackDuration);
+      if (!this.attackVfxTriggered && this.mode !== 'magic' && progress >= 0.24) {
+        this.attackVfxTriggered = true;
+        if (this.mode === 'scimitar') {
+          this.cb.audio.playSwordSlash(this.comboStep);
+          this.spawnSlashVfx(this.comboStep === 3 ? 'spin' : 'arc', 0xffdb78);
+        } else {
+          this.cb.audio.playPunchImpact(this.comboStep === 3);
+          this.spawnSlashVfx(this.comboStep === 3 ? 'spin' : 'ring', 0xff9e44);
+        }
+      }
+      if (!this.attackHitApplied && this.mode !== 'magic' && progress >= 0.44) {
         this.attackHitApplied = true;
         this.applyPlayerMeleeHit();
       }

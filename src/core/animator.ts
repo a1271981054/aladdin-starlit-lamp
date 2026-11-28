@@ -50,9 +50,12 @@ export interface AnimateOptions {
 interface AnimMemory {
   cyclePhase: number;
   gaitBlend: number;
+  locoAmp: number;
   bank: number;
   lookYaw: number;
   lastSinSign: number;
+  lastState: AnimState;
+  stopLeadSide: number;
   activeAction?: THREE.AnimationAction | null;
 }
 
@@ -127,9 +130,12 @@ function getAnimMemory(group: THREE.Group): AnimMemory {
     mem = {
       cyclePhase: 0,
       gaitBlend: 0,
+      locoAmp: 0,
       bank: 0,
       lookYaw: 0,
-      lastSinSign: 1
+      lastSinSign: 1,
+      lastState: 'idle',
+      stopLeadSide: 1
     };
     group.userData.animMem = mem;
   }
@@ -180,6 +186,38 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+function smoothstep01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+/**
+ * Splits a normalized [0, 1] combat swing progress into distinct biomechanics:
+ * - windup: anticipation coil [0..0.24]
+ * - strike: explosive snap & extension [0.24..0.54] (peak contact at ~0.44)
+ * - recovery: follow-through return [0.54..1.0]
+ */
+function sampleCombatEnvelope(p: number): { wind: number; strike: number; reach: number; sweep01: number } {
+  const clamped = Math.max(0, Math.min(1, p));
+  const windUp = clamped <= 0.24 ? smoothstep01(clamped / 0.24) : 1 - smoothstep01((clamped - 0.24) / 0.14);
+  const strike =
+    clamped < 0.22
+      ? 0
+      : clamped <= 0.44
+      ? smoothstep01((clamped - 0.22) / 0.22)
+      : clamped <= 0.56
+      ? 1
+      : 1 - smoothstep01((clamped - 0.56) / 0.44);
+  const sweep01 =
+    clamped <= 0.24
+      ? 0
+      : clamped <= 0.54
+      ? smoothstep01((clamped - 0.24) / 0.30)
+      : 1 - smoothstep01((clamped - 0.54) / 0.46) * 0.25;
+  const reach = clamped <= 0.54 ? smoothstep01(clamped / 0.44) : 1 - smoothstep01((clamped - 0.54) / 0.46);
+  return { wind: windUp, strike, reach, sweep01 };
+}
+
 /**
  * Computes piecewise continuous parameters across Walk (0) -> Jog (1) -> Zelda Sprint (2).
  */
@@ -187,45 +225,45 @@ function sampleGaitParams(gait: number) {
   if (gait <= 1) {
     const t = Math.max(0, Math.min(1, gait));
     return {
-      strideFreq: lerp(6.4, 9.8, t),
-      legFwd: lerp(0.46, 0.72, t),
-      legBack: lerp(0.36, 0.56, t),
-      kneePeak: lerp(0.62, 1.05, t),
-      kneeBase: lerp(0.06, 0.14, t),
-      armFwd: lerp(0.38, 0.76, t),
-      armBack: lerp(0.32, 0.68, t),
+      strideLength: lerp(1.92, 2.92, t),
+      legFwd: lerp(0.42, 0.68, t),
+      legBack: lerp(0.32, 0.54, t),
+      kneePeak: lerp(0.58, 1.02, t),
+      kneeBase: lerp(0.05, 0.12, t),
+      armFwd: lerp(0.34, 0.72, t),
+      armBack: lerp(0.26, 0.58, t),
       armTuck: lerp(0.38, 0.36, t),
-      elbowBend: lerp(-0.24, -1.04, t),
-      elbowSwing: lerp(0.14, 0.42, t),
-      waistLean: lerp(0.03, 0.09, t),
-      chestLean: lerp(0.03, 0.09, t),
-      hipTwist: lerp(0.05, 0.1, t),
-      chestTwist: lerp(0.08, 0.16, t),
-      clavicleDrive: lerp(0.03, 0.08, t),
-      footPitchAmp: lerp(0.22, 0.34, t),
-      toeAmp: lerp(0.18, 0.28, t),
-      hipSway: lerp(0.025, 0.018, t)
+      elbowBend: lerp(-0.22, -0.98, t),
+      elbowSwing: lerp(0.14, 0.40, t),
+      waistLean: lerp(0.025, 0.085, t),
+      chestLean: lerp(0.025, 0.085, t),
+      hipTwist: lerp(0.065, 0.115, t),
+      chestTwist: lerp(0.095, 0.175, t),
+      clavicleDrive: lerp(0.035, 0.085, t),
+      footPitchAmp: lerp(0.20, 0.32, t),
+      toeAmp: lerp(0.20, 0.30, t),
+      hipSway: lerp(0.028, 0.018, t)
     };
   }
   const t = Math.max(0, Math.min(1, gait - 1));
   return {
-    strideFreq: lerp(9.8, 13.6, t),
-    legFwd: lerp(0.72, 0.98, t),
-    legBack: lerp(0.56, 0.78, t),
-    kneePeak: lerp(1.05, 1.44, t),
-    kneeBase: lerp(0.14, 0.22, t),
-    armFwd: lerp(0.76, 1.04, t),
-    armBack: lerp(0.68, 0.92, t),
+    strideLength: lerp(2.92, 3.72, t),
+    legFwd: lerp(0.68, 0.94, t),
+    legBack: lerp(0.54, 0.74, t),
+    kneePeak: lerp(1.02, 1.38, t),
+    kneeBase: lerp(0.12, 0.20, t),
+    armFwd: lerp(0.72, 0.98, t),
+    armBack: lerp(0.58, 0.80, t),
     armTuck: lerp(0.36, 0.32, t),
-    elbowBend: lerp(-1.04, -1.42, t),
-    elbowSwing: lerp(0.42, 0.62, t),
-    waistLean: lerp(0.09, 0.18, t),
-    chestLean: lerp(0.09, 0.2, t),
-    hipTwist: lerp(0.1, 0.15, t),
-    chestTwist: lerp(0.16, 0.24, t),
-    clavicleDrive: lerp(0.08, 0.14, t),
-    footPitchAmp: lerp(0.34, 0.46, t),
-    toeAmp: lerp(0.28, 0.38, t),
+    elbowBend: lerp(-0.98, -1.36, t),
+    elbowSwing: lerp(0.40, 0.58, t),
+    waistLean: lerp(0.085, 0.16, t),
+    chestLean: lerp(0.085, 0.18, t),
+    hipTwist: lerp(0.115, 0.16, t),
+    chestTwist: lerp(0.175, 0.24, t),
+    clavicleDrive: lerp(0.085, 0.14, t),
+    footPitchAmp: lerp(0.32, 0.44, t),
+    toeAmp: lerp(0.30, 0.38, t),
     hipSway: lerp(0.018, 0.012, t)
   };
 }
@@ -265,6 +303,14 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
       : 'idle');
 
   const mem = getAnimMemory(group);
+  if (state === 'stop' && mem.lastState !== 'stop') {
+    mem.stopLeadSide = Math.sin(mem.cyclePhase) >= 0 ? 1 : -1;
+  }
+  if (state !== 'walk' && state !== 'jog' && state !== 'run') {
+    mem.locoAmp = lerp(mem.locoAmp, state === 'stop' ? 0.45 : 0, Math.min(1, dt * 10));
+    mem.gaitBlend = lerp(mem.gaitBlend, 0, Math.min(1, dt * 6));
+  }
+  mem.lastState = state;
 
   // Automatic drop-in Auto-Rig Pro / Blender .glb embedded AnimationClip playback via THREE.AnimationMixer
   const mixer = group.userData.mixer as THREE.AnimationMixer | undefined;
@@ -550,19 +596,23 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
       setBonePose(group, rig, 'NeckTwist01', [{ axis: [0, 1, 0], angle: d * 0.22 }], blend);
       setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.14 }], blend);
     } else if (state === 'stop') {
-      // Abrupt stop braking settle: staggered stance + subtle backward momentum absorb
-      inner.position.y = baseY - 0.06 - landSquash * 0.1;
-      setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: -0.44 }], blend);
-      setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: 0.26 }], blend);
-      setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: 0.42 }], blend);
-      setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.34 }], blend);
+      // Abrupt stop braking settle: preserves leading leg from prior stride & absorbs weight cleanly
+      const lead = mem.stopLeadSide || 1;
+      const damp = Math.max(0.25, Math.min(1, speed / 3.2 + 0.35));
+      inner.position.y = baseY - 0.065 * damp - landSquash * 0.1;
+      setBonePose(group, rig, 'Hip', [{ axis: [0, 0, 1], angle: mem.bank * 0.4 }], blend);
+      setBonePose(group, rig, 'Pelvis', [{ axis: [0, 1, 0], angle: lead * 0.12 * damp }], blend);
+      setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: (lead > 0 ? -0.44 : 0.24) * damp }], blend);
+      setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: (lead > 0 ? 0.24 : -0.44) * damp }], blend);
+      setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: (lead > 0 ? 0.42 : 0.30) * damp }], blend);
+      setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: (lead > 0 ? 0.30 : 0.42) * damp }], blend);
       setBonePose(
         group,
         rig,
         'L_Upperarm',
         [
-          { axis: [0, 0, 1], angle: -0.42 },
-          { axis: [1, 0, 0], angle: 0.25 }
+          { axis: [0, 0, 1], angle: -0.44 },
+          { axis: [1, 0, 0], angle: (lead > 0 ? 0.26 : -0.32) * damp }
         ],
         blend
       );
@@ -571,14 +621,14 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
         rig,
         'R_Upperarm',
         [
-          { axis: [0, 0, 1], angle: 0.42 },
-          { axis: [1, 0, 0], angle: -0.32 }
+          { axis: [0, 0, 1], angle: 0.44 },
+          { axis: [1, 0, 0], angle: (lead > 0 ? -0.32 : 0.26) * damp }
         ],
         blend
       );
       setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -0.58 }], blend);
       setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.58 }], blend);
-      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: -0.06 }], blend);
+      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: -0.05 * damp }, { axis: [0, 1, 0], angle: -lead * 0.14 * damp }], blend);
       setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: 0.05 }], blend);
     } else if (state === 'interact') {
       inner.position.y = baseY + Math.sin(elapsed * 2.2) * 0.01;
@@ -749,79 +799,336 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
       setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: nod }], blend);
     } else if (state === 'attack_sword_1' || state === 'attack_sword_2' || state === 'attack_sword_3') {
       const p = THREE.MathUtils.clamp(opts.attackProgress ?? 0.5, 0, 1);
-      const ease = Math.sin(p * Math.PI);
+      const env = sampleCombatEnvelope(p);
       const isCombo2 = state === 'attack_sword_2';
       const isCombo3 = state === 'attack_sword_3';
-      const sweep = isCombo2 ? 1.5 - p * 3.0 : -1.5 + p * 3.0;
-      inner.position.y = baseY - (isCombo3 ? 0.12 * (1 - ease) : 0.08 * ease);
-      setBonePose(
-        group,
-        rig,
-        'Hip',
-        [
-          { axis: [0, 1, 0], angle: isCombo3 ? p * Math.PI * 2 : sweep * 0.38 },
-          { axis: [1, 0, 0], angle: 0.18 * ease }
-        ],
-        Math.min(1, blend * 1.4)
-      );
-      setBonePose(
-        group,
-        rig,
-        'Spine01',
-        [
-          { axis: [1, 0, 0], angle: 0.28 * ease },
-          { axis: [0, 1, 0], angle: isCombo3 ? 0.45 : sweep * 0.52 }
-        ],
-        Math.min(1, blend * 1.4)
-      );
-      setBonePose(
-        group,
-        rig,
-        'R_Upperarm',
-        [
-          { axis: [1, 0, 0], angle: isCombo3 ? -1.3 : -1.18 + Math.abs(sweep) * 0.25 },
-          { axis: [0, 1, 0], angle: sweep * 0.72 },
-          { axis: [0, 0, 1], angle: isCombo3 ? 1.35 : 0.75 }
-        ],
-        Math.min(1, blend * 1.5)
-      );
-      setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.35 }], Math.min(1, blend * 1.5));
-      setBonePose(
-        group,
-        rig,
-        'L_Upperarm',
-        [
-          { axis: [0, 0, 1], angle: -0.68 },
-          { axis: [1, 0, 0], angle: 0.35 - sweep * 0.25 }
-        ],
-        blend
-      );
-      setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: -0.58 * ease }], blend);
-      setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: 0.45 * ease }], blend);
-      setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: 0.65 * ease }], blend);
-      setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.32 * ease }], blend);
-      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.1 * ease }], blend);
+      const strikeBlend = Math.min(1, blend * 1.75);
+
+      if (isCombo3) {
+        // Combo 3: Balanced crouching 360-degree spinning horizontal finisher
+        const spinT = smoothstep01((p - 0.14) / 0.72);
+        const dip = Math.sin(Math.min(1, p * 1.15) * Math.PI);
+        inner.position.y = baseY - 0.11 * dip;
+        setBonePose(
+          group,
+          rig,
+          'Hip',
+          [
+            { axis: [0, 1, 0], angle: -env.wind * 0.48 + spinT * Math.PI * 2 },
+            { axis: [1, 0, 0], angle: 0.22 * dip }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'Spine01',
+          [
+            { axis: [1, 0, 0], angle: 0.24 * dip },
+            { axis: [0, 1, 0], angle: env.strike * 0.42 }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'R_Upperarm',
+          [
+            { axis: [0, 0, 1], angle: 1.48 },
+            { axis: [1, 0, 0], angle: -0.32 - env.wind * 0.3 }
+          ],
+          strikeBlend
+        );
+        setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.18 }], strikeBlend);
+        setBonePose(
+          group,
+          rig,
+          'R_Hand',
+          [
+            { axis: [0, 1, 0], angle: -0.75 },
+            { axis: [0, 0, 1], angle: 0.36 }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'L_Upperarm',
+          [
+            { axis: [0, 0, 1], angle: -1.12 },
+            { axis: [1, 0, 0], angle: 0.22 }
+          ],
+          blend
+        );
+        setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -0.72 }], blend);
+        setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: -0.42 * dip }], blend);
+        setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: 0.28 * dip }], blend);
+        setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: 0.65 * dip }], blend);
+        setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.45 * dip }], blend);
+        setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.14 * dip }], blend);
+      } else if (isCombo2) {
+        // Combo 2: Rising Backhand Slash (coil low left -> whip across chest open right)
+        const swing = lerp(-1.05, 1.05, env.sweep01);
+        inner.position.y = baseY - 0.08 * (1 - env.strike * 0.45);
+        setBonePose(
+          group,
+          rig,
+          'Hip',
+          [
+            { axis: [0, 1, 0], angle: 0.42 - env.sweep01 * 0.96 },
+            { axis: [1, 0, 0], angle: 0.14 * env.reach }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'Spine01',
+          [
+            { axis: [1, 0, 0], angle: 0.26 * env.wind + 0.08 * env.strike },
+            { axis: [0, 1, 0], angle: -swing * 0.56 }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'R_Upperarm',
+          [
+            { axis: [0, 0, 1], angle: lerp(0.32, 1.38, env.sweep01) },
+            { axis: [1, 0, 0], angle: lerp(-0.98, -1.48, env.sweep01) },
+            { axis: [0, 1, 0], angle: lerp(1.08, -0.78, env.sweep01) }
+          ],
+          strikeBlend
+        );
+        setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.28 - env.wind * 0.45 }], strikeBlend);
+        setBonePose(group, rig, 'R_Hand', [{ axis: [0, 0, 1], angle: 0.55 }, { axis: [1, 0, 0], angle: -0.45 }], strikeBlend);
+        setBonePose(
+          group,
+          rig,
+          'L_Upperarm',
+          [
+            { axis: [0, 0, 1], angle: -0.78 },
+            { axis: [1, 0, 0], angle: 0.28 + env.sweep01 * 0.22 }
+          ],
+          blend
+        );
+        setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -0.65 }], blend);
+        setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: 0.34 * env.reach }], blend);
+        setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: -0.52 * env.reach }], blend);
+        setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: 0.34 * env.reach }], blend);
+        setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.58 * env.reach }], blend);
+        setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.1 * env.reach }], blend);
+      } else {
+        // Combo 1: Forehand Diagonal Slash (draw blade back-right -> whip across front left at shoulder/waist)
+        inner.position.y = baseY - 0.09 * env.reach;
+        setBonePose(
+          group,
+          rig,
+          'Hip',
+          [
+            { axis: [0, 1, 0], angle: -0.48 + env.sweep01 * 1.02 },
+            { axis: [1, 0, 0], angle: 0.16 * env.reach }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'Spine01',
+          [
+            { axis: [1, 0, 0], angle: 0.24 * env.reach },
+            { axis: [0, 1, 0], angle: lerp(-0.52, 0.68, env.sweep01) }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'R_Upperarm',
+          [
+            { axis: [0, 0, 1], angle: lerp(1.45, 1.12, env.sweep01) },
+            { axis: [1, 0, 0], angle: lerp(0.18, -1.36, env.sweep01) },
+            { axis: [0, 1, 0], angle: lerp(-0.75, 0.96, env.sweep01) }
+          ],
+          strikeBlend
+        );
+        setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: lerp(-0.68, -0.22, env.sweep01) }], strikeBlend);
+        setBonePose(
+          group,
+          rig,
+          'R_Hand',
+          [
+            { axis: [0, 0, 1], angle: 0.42 },
+            { axis: [1, 0, 0], angle: -0.35 },
+            { axis: [0, 1, 0], angle: -0.32 }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'L_Upperarm',
+          [
+            { axis: [0, 0, 1], angle: -0.72 },
+            { axis: [1, 0, 0], angle: 0.26 + env.sweep01 * 0.22 }
+          ],
+          blend
+        );
+        setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -0.68 }], blend);
+        setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: -0.54 * env.reach }], blend);
+        setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: 0.42 * env.reach }], blend);
+        setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: 0.62 * env.reach }], blend);
+        setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.30 * env.reach }], blend);
+        setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.1 * env.reach }], blend);
+      }
     } else if (state === 'attack_unarmed_1' || state === 'attack_unarmed_2' || state === 'attack_unarmed_3') {
       const p = THREE.MathUtils.clamp(opts.attackProgress ?? 0.5, 0, 1);
-      const thrust = Math.sin(p * Math.PI);
-      const isLeft = state === 'attack_unarmed_2';
+      const env = sampleCombatEnvelope(p);
+      const isHook = state === 'attack_unarmed_2';
       const isKick = state === 'attack_unarmed_3';
-      inner.position.y = baseY + (isKick ? thrust * 0.28 : -thrust * 0.08);
+      const strikeBlend = Math.min(1, blend * 1.8);
+
       if (isKick) {
-        setBonePose(group, rig, 'Hip', [{ axis: [0, 1, 0], angle: -0.65 * thrust }, { axis: [0, 0, 1], angle: -0.25 * thrust }], Math.min(1, blend * 1.5));
-        setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: -1.48 * thrust }], Math.min(1, blend * 1.5));
-        setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.18 }], Math.min(1, blend * 1.5));
-        setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: 0.24 * thrust }], blend);
-        setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.82 }, { axis: [1, 0, 0], angle: -0.45 }], blend);
-        setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.82 }, { axis: [1, 0, 0], angle: 0.45 }], blend);
+        // Combo 3: Grounded Martial Roundhouse Kick (left leg planted solid on ground, torso braced sideways, right leg snaps out wide & high)
+        inner.position.y = baseY - 0.045 * env.reach;
+        setBonePose(
+          group,
+          rig,
+          'Hip',
+          [
+            { axis: [0, 1, 0], angle: 0.92 * env.reach },
+            { axis: [0, 0, 1], angle: 0.42 * env.reach }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'Spine01',
+          [
+            { axis: [0, 0, 1], angle: 0.22 * env.reach },
+            { axis: [0, 1, 0], angle: -0.36 * env.reach }
+          ],
+          strikeBlend
+        );
+        // Planted support leg (Left): straight & grounded to offset hip tilt
+        setBonePose(
+          group,
+          rig,
+          'L_Thigh',
+          [
+            { axis: [1, 0, 0], angle: 0.08 },
+            { axis: [0, 0, 1], angle: -0.34 * env.reach }
+          ],
+          strikeBlend
+        );
+        setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: 0.12 }], strikeBlend);
+        setBonePose(group, rig, 'L_Foot', [{ axis: [1, 0, 0], angle: -0.14 }], strikeBlend);
+        // Kicking leg (Right): chamber knee on windup -> whip full high roundhouse kick wide & forward-right at strike!
+        setBonePose(
+          group,
+          rig,
+          'R_Thigh',
+          [
+            { axis: [1, 0, 0], angle: -0.75 * env.wind - 1.32 * env.strike },
+            { axis: [0, 0, 1], angle: -0.72 * env.reach }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'R_Calf',
+          [{ axis: [1, 0, 0], angle: 1.05 * env.wind + 0.06 * env.strike }],
+          strikeBlend
+        );
+        setBonePose(group, rig, 'R_Foot', [{ axis: [1, 0, 0], angle: 0.35 * env.strike }], strikeBlend);
+        setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.92 }, { axis: [1, 0, 0], angle: -0.52 }], blend);
+        setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.92 }, { axis: [1, 0, 0], angle: -0.35 }], blend);
+        setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -1.15 }], blend);
+        setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -1.05 }], blend);
+      } else if (isHook) {
+        // Combo 2: Left Power Hook (coil left shoulder back -> whip bent left arm wide across target)
+        inner.position.y = baseY - 0.095 * env.reach;
+        setBonePose(
+          group,
+          rig,
+          'Hip',
+          [{ axis: [0, 1, 0], angle: 0.42 - env.sweep01 * 0.98 }],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'Spine01',
+          [
+            { axis: [1, 0, 0], angle: 0.24 * env.reach },
+            { axis: [0, 1, 0], angle: 0.45 - env.sweep01 * 1.15 }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'L_Upperarm',
+          [
+            { axis: [0, 0, 1], angle: -1.42 },
+            { axis: [1, 0, 0], angle: -0.78 - 0.55 * env.sweep01 },
+            { axis: [0, 1, 0], angle: lerp(0.85, -1.05, env.sweep01) }
+          ],
+          strikeBlend
+        );
+        setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -1.32 }], strikeBlend);
+        setBonePose(group, rig, 'R_Upperarm', [{ axis: [1, 0, 0], angle: -0.72 }, { axis: [0, 0, 1], angle: 0.42 }], blend);
+        setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -1.42 }], blend);
+        setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: 0.36 * env.reach }], blend);
+        setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: -0.54 * env.reach }], blend);
+        setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: 0.36 * env.reach }], blend);
+        setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.56 * env.reach }], blend);
       } else {
-        const sign = isLeft ? -1 : 1;
-        setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: 0.24 * thrust }, { axis: [0, 1, 0], angle: -sign * 0.62 * thrust }], Math.min(1, blend * 1.5));
-        setBonePose(group, rig, isLeft ? 'L_Upperarm' : 'R_Upperarm', [{ axis: [1, 0, 0], angle: -1.52 * thrust }, { axis: [0, 0, 1], angle: sign * 0.12 }], Math.min(1, blend * 1.5));
-        setBonePose(group, rig, isLeft ? 'L_Forearm' : 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.1 }], Math.min(1, blend * 1.5));
-        setBonePose(group, rig, isLeft ? 'R_Upperarm' : 'L_Upperarm', [{ axis: [1, 0, 0], angle: 0.35 }, { axis: [0, 0, 1], angle: -sign * 0.4 }], blend);
-        setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: -0.52 * thrust }], blend);
-        setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: 0.44 * thrust }], blend);
+        // Combo 1: Right Straight Punch / Cross (coil right shoulder back -> snap straight forward with chin guard)
+        inner.position.y = baseY - 0.08 * env.reach;
+        setBonePose(
+          group,
+          rig,
+          'Hip',
+          [{ axis: [0, 1, 0], angle: -0.34 + env.sweep01 * 0.82 }],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'Spine01',
+          [
+            { axis: [1, 0, 0], angle: 0.25 * env.reach },
+            { axis: [0, 1, 0], angle: -0.45 + env.sweep01 * 1.12 }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'R_Upperarm',
+          [
+            { axis: [0, 0, 1], angle: lerp(0.45, 0.14, env.sweep01) },
+            { axis: [1, 0, 0], angle: lerp(0.48, -1.58, env.sweep01) }
+          ],
+          strikeBlend
+        );
+        setBonePose(
+          group,
+          rig,
+          'R_Forearm',
+          [{ axis: [1, 0, 0], angle: lerp(-1.55, -0.08, env.sweep01) }],
+          strikeBlend
+        );
+        setBonePose(group, rig, 'L_Upperarm', [{ axis: [1, 0, 0], angle: -0.78 }, { axis: [0, 0, 1], angle: -0.46 }], blend);
+        setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -1.48 }], blend);
+        setBonePose(group, rig, 'L_Thigh', [{ axis: [1, 0, 0], angle: -0.52 * env.reach }], blend);
+        setBonePose(group, rig, 'R_Thigh', [{ axis: [1, 0, 0], angle: 0.42 * env.reach }], blend);
+        setBonePose(group, rig, 'L_Calf', [{ axis: [1, 0, 0], angle: 0.56 * env.reach }], blend);
+        setBonePose(group, rig, 'R_Calf', [{ axis: [1, 0, 0], angle: 0.28 * env.reach }], blend);
       }
     } else if (state === 'attack_magic') {
       const p = THREE.MathUtils.clamp(opts.attackProgress ?? 0.5, 0, 1);
@@ -851,7 +1158,12 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
       const g = mem.gaitBlend;
       const p = sampleGaitParams(g);
 
-      mem.cyclePhase = (mem.cyclePhase + dt * p.strideFreq) % (Math.PI * 2);
+      // Speed-synchronized stride frequency (prevents ice-skating on acceleration/turns)
+      const ampTarget = THREE.MathUtils.clamp(speed / 1.85, 0.32, 1);
+      mem.locoAmp = lerp(mem.locoAmp, ampTarget, Math.min(1, dt * 12));
+      const amp = mem.locoAmp;
+      const phaseRate = THREE.MathUtils.clamp((speed / Math.max(0.9, p.strideLength)) * Math.PI * 2, 2.4, 16.5);
+      mem.cyclePhase = (mem.cyclePhase + dt * phaseRate) % (Math.PI * 2);
       const ph = mem.cyclePhase;
       const s = Math.sin(ph);
 
@@ -862,38 +1174,40 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
         opts.onFootstep?.();
       }
 
-      // Asymmetric thigh swing (forward drive reaches further than rear push-off)
+      // Asymmetric thigh swing (forward drive reaches further than rear push-off), scaled by locoAmp
       const lSin = Math.sin(ph);
       const rSin = Math.sin(ph + Math.PI);
-      const lThigh = lSin > 0 ? lSin * p.legBack : lSin * p.legFwd;
-      const rThigh = rSin > 0 ? rSin * p.legBack : rSin * p.legFwd;
+      const lThigh = (lSin > 0 ? lSin * p.legBack : lSin * p.legFwd) * amp;
+      const rThigh = (rSin > 0 ? rSin * p.legBack : rSin * p.legFwd) * amp;
 
-      // Knee flexion folds heel sharply during recovery swing, cushions slightly on stance contact
-      const lKneeSwing = Math.max(0, Math.sin(ph + 0.55)) * p.kneePeak;
-      const lKneeStance = Math.max(0, -Math.sin(ph - 0.15)) * 0.18 * Math.min(1, g);
-      const rKneeSwing = Math.max(0, Math.sin(ph + Math.PI + 0.55)) * p.kneePeak;
-      const rKneeStance = Math.max(0, -Math.sin(ph + Math.PI - 0.15)) * 0.18 * Math.min(1, g);
+      // Knee flexion folds heel sharply during recovery swing, holds solid stance leg
+      const lKneeSwing = Math.max(0, Math.sin(ph + 0.55)) * p.kneePeak * amp;
+      const lKneeStance = Math.max(0, -Math.sin(ph - 0.15)) * 0.14 * Math.min(1, g);
+      const rKneeSwing = Math.max(0, Math.sin(ph + Math.PI + 0.55)) * p.kneePeak * amp;
+      const rKneeStance = Math.max(0, -Math.sin(ph + Math.PI - 0.15)) * 0.14 * Math.min(1, g);
 
       const lKnee = p.kneeBase + lKneeSwing + lKneeStance + landSquash * 0.62;
       const rKnee = p.kneeBase + rKneeSwing + rKneeStance + landSquash * 0.62;
 
-      // Ankle dorsiflexion & toe push-off
-      const lFoot = Math.sin(ph + 0.35) * p.footPitchAmp;
-      const rFoot = Math.sin(ph + Math.PI + 0.35) * p.footPitchAmp;
-      const lToe = Math.max(0, Math.sin(ph - 0.25)) * p.toeAmp;
-      const rToe = Math.max(0, Math.sin(ph + Math.PI - 0.25)) * p.toeAmp;
+      // Grounded heel-strike & flat-stance foot pitch + toe-off flex
+      const lFootStanceFlat = lSin < 0 ? -lThigh * 0.58 : 0;
+      const rFootStanceFlat = rSin < 0 ? -rThigh * 0.58 : 0;
+      const lFoot = (lFootStanceFlat + Math.sin(ph + 0.35) * p.footPitchAmp * 0.65) * amp;
+      const rFoot = (rFootStanceFlat + Math.sin(ph + Math.PI + 0.35) * p.footPitchAmp * 0.65) * amp;
+      const lToe = Math.max(0, Math.sin(ph - 0.25)) * p.toeAmp * amp;
+      const rToe = Math.max(0, Math.sin(ph + Math.PI - 0.25)) * p.toeAmp * amp;
 
       // Walk vaults slightly high mid-stance, Jog/Sprint absorbs low on stance & pops upward in flight
-      const walkBounce = Math.abs(Math.cos(ph)) * 0.032;
-      const runBounce = -Math.abs(Math.sin(ph)) * 0.055 + 0.05;
+      const walkBounce = Math.abs(Math.cos(ph)) * 0.028 * amp;
+      const runBounce = (-Math.abs(Math.sin(ph)) * 0.05 + 0.045) * amp;
       const bounceY = lerp(walkBounce, runBounce, Math.min(1, g * 1.15));
       inner.position.y = baseY + bounceY - landSquash * 0.16;
 
       // CONTRALATERAL ARM DRIVE: lSin > 0 -> Left leg BACK (+X rot) -> Left arm FORWARD (-X rot)!
-      const lArmPitch = lSin > 0 ? -lSin * p.armFwd : -lSin * p.armBack;
-      const rArmPitch = rSin > 0 ? -rSin * p.armFwd : -rSin * p.armBack;
-      const lForearm = p.elbowBend - Math.max(0, lSin) * p.elbowSwing;
-      const rForearm = p.elbowBend - Math.max(0, rSin) * p.elbowSwing;
+      const lArmPitch = (lSin > 0 ? -lSin * p.armFwd : -lSin * p.armBack) * amp;
+      const rArmPitch = (rSin > 0 ? -rSin * p.armFwd : -rSin * p.armBack) * amp;
+      const lForearm = p.elbowBend - Math.max(0, lSin) * p.elbowSwing * amp;
+      const rForearm = p.elbowBend - Math.max(0, rSin) * p.elbowSwing * amp;
 
       // Lateral turn flare + landing squash arm balance flare
       const flare = landSquash * 0.28 + Math.abs(mem.bank) * 0.35;
@@ -904,13 +1218,13 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
         rig,
         'Hip',
         [
-          { axis: [0, 0, 1], angle: mem.bank + lSin * p.hipSway },
+          { axis: [0, 0, 1], angle: mem.bank + lSin * p.hipSway * amp },
           { axis: [1, 0, 0], angle: landSquash * 0.12 }
         ],
         blend
       );
       // Pelvis counter-twist with advancing leg (+X left hip moves forward -> -Y yaw)
-      setBonePose(group, rig, 'Pelvis', [{ axis: [0, 1, 0], angle: lSin * p.hipTwist }], blend);
+      setBonePose(group, rig, 'Pelvis', [{ axis: [0, 1, 0], angle: lSin * p.hipTwist * amp }], blend);
 
       // Lower & upper torso lean forward on Jog/Sprint + counter-twist shoulders toward swinging arm
       setBonePose(
@@ -918,7 +1232,7 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
         rig,
         'Waist',
         [
-          { axis: [1, 0, 0], angle: p.waistLean + landSquash * 0.18 },
+          { axis: [1, 0, 0], angle: p.waistLean * amp + landSquash * 0.18 },
           { axis: [0, 0, 1], angle: mem.bank * 0.35 }
         ],
         blend
@@ -928,8 +1242,8 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
         rig,
         'Spine01',
         [
-          { axis: [1, 0, 0], angle: p.chestLean * 0.55 },
-          { axis: [0, 1, 0], angle: -lSin * p.chestTwist }
+          { axis: [1, 0, 0], angle: p.chestLean * 0.55 * amp },
+          { axis: [0, 1, 0], angle: -lSin * p.chestTwist * amp }
         ],
         blend
       );
@@ -938,15 +1252,15 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
         rig,
         'Spine02',
         [
-          { axis: [1, 0, 0], angle: p.chestLean * 0.45 },
-          { axis: [0, 1, 0], angle: -lSin * (p.chestTwist * 0.5) + mem.lookYaw * 0.25 }
+          { axis: [1, 0, 0], angle: p.chestLean * 0.45 * amp },
+          { axis: [0, 1, 0], angle: -lSin * (p.chestTwist * 0.5) * amp + mem.lookYaw * 0.25 }
         ],
         blend
       );
 
       // Clavicle & shoulder athletic drive
-      setBonePose(group, rig, 'L_Clavicle', [{ axis: [0, 1, 0], angle: -lSin * p.clavicleDrive }], blend);
-      setBonePose(group, rig, 'R_Clavicle', [{ axis: [0, 1, 0], angle: lSin * p.clavicleDrive }], blend);
+      setBonePose(group, rig, 'L_Clavicle', [{ axis: [0, 1, 0], angle: -lSin * p.clavicleDrive * amp }], blend);
+      setBonePose(group, rig, 'R_Clavicle', [{ axis: [0, 1, 0], angle: lSin * p.clavicleDrive * amp }], blend);
 
       // Counter-pitch neck & head so eyes stay level & scan ahead into turns
       const totalForwardPitch = p.waistLean + p.chestLean;

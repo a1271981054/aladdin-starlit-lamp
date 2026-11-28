@@ -213,6 +213,18 @@ export async function loadModelOrFallback(
 }
 
 /**
+ * Loads a raw Tripo weapon/prop GLB at its baked authoring pivot (without bottom-recentering).
+ * Returns null cleanly if loading fails so callers keep their procedural fallback.
+ */
+export async function loadPropMeshRaw(modelName: string): Promise<THREE.Group | null> {
+  const entry = await getCachedScene(modelName);
+  if (!entry) return null;
+  const clone = SkeletonUtils.clone(entry.scene) as THREE.Group;
+  clone.userData.isTripoProp = true;
+  return clone;
+}
+
+/**
  * Loads a modular 3D environment/architecture asset and normalizes height + orientation.
  */
 export async function loadEnvModel(

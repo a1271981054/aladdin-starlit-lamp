@@ -3307,13 +3307,19 @@ export async function createOpenWorld(
 
   (window as unknown as { __aladdinDebug?: unknown }).__aladdinDebug = {
     getPlayerPos: () => ({ x: aladdin.position.x, y: aladdin.position.y, z: aladdin.position.z }),
-    getBodyState: () => ({
-      grounded: body.grounded,
-      vy: body.vy,
-      speed: body.speed,
-      hp: combat.playerHp,
-      combatMode: combat.mode
-    }),
+    getBodyState: () => {
+      const combatOverride = combat.getActiveAnimOverride();
+      return {
+        grounded: body.grounded,
+        vy: body.vy,
+        speed: body.speed,
+        hp: combat.playerHp,
+        combatMode: combat.mode,
+        comboStep: combat.comboStep,
+        animState: combatOverride?.state ?? (body.stopTimer > 0 ? 'stop' : body.pivotTimer > 0 ? 'pivot' : 'loco'),
+        attackProgress: combatOverride?.progress ?? 0
+      };
+    },
     getEnemies: () => combat.getEnemySnapshots(),
     getCombatState: () => combat.getCombatDebugState(),
     getNpcPositions: () => ({
