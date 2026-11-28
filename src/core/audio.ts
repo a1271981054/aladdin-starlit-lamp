@@ -318,6 +318,22 @@ export class ProceduralAudio {
     });
   }
 
+  public playTelegraphAlert(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    this.playTone(880, 'triangle', 0.075, 0.14);
+    window.setTimeout(() => this.playTone(1174.66, 'triangle', 0.08, 0.16), 70);
+  }
+
+  public playDisengageRelief(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    this.playTone(523.25, 'sine', 0.055, 0.28);
+    window.setTimeout(() => this.playTone(659.25, 'sine', 0.055, 0.36), 110);
+  }
+
   private playSweep(startFreq: number, endFreq: number, type: OscillatorType, gainPeak: number, duration: number): void {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;

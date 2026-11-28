@@ -1999,6 +1999,7 @@ export async function createOpenWorld(
     banditsDefeated = saved.banditsDefeated ?? 0;
     sentinelsDefeated = saved.sentinelsDefeated ?? 0;
     shadowBossDefeated = Boolean(saved.shadowBossDefeated);
+    combat?.setFirstBanditDone(banditsDefeated > 0);
     if (combat && saved.combatMode) {
       combat.mode = saved.combatMode;
       combat.syncHandGearVisibility();
@@ -2280,8 +2281,11 @@ export async function createOpenWorld(
     }
     questDiamond.rotation.y = elapsed * 2.2;
 
+    const combatGuide = !caveStep ? combat?.getBanditHudGuidance() : null;
     if (caveStep) {
       ctx.ui.setQuest(`✦ ${caveStep.title}`, caveStep.description, `目标距离 ${distM}m`);
+    } else if (combatGuide) {
+      ctx.ui.setQuest(combatGuide.title, combatGuide.description, combatGuide.badge);
     } else {
       const tagPrefix = activeQ.category === 'main' ? '✦ 主线追踪' : '✧ 支线指引';
       ctx.ui.setQuest(`${tagPrefix} · ${activeQ.title}`, activeQ.description, `目标距离 ${distM}m`);
@@ -3245,6 +3249,7 @@ export async function createOpenWorld(
     }
   });
   combat.setShadowBossEnabledCheck(() => storyStage >= 3 && !magicianAsleep);
+  combat.setFirstBanditDone(banditsDefeated > 0);
   combat.spawnInitialEnemies();
 
   (window as unknown as { __aladdinDebug?: unknown }).__aladdinDebug = {
@@ -3257,6 +3262,7 @@ export async function createOpenWorld(
       combatMode: combat.mode
     }),
     getEnemies: () => combat.getEnemySnapshots(),
+    getCombatState: () => combat.getCombatDebugState(),
     getNpcPositions: () => ({
       merchant: { x: merchantNpc.position.x, y: merchantNpc.position.y, z: merchantNpc.position.z },
       weaver: { x: weaverNpc.position.x, y: weaverNpc.position.y, z: weaverNpc.position.z },

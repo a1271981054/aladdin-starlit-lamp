@@ -8,6 +8,14 @@ import type { ProceduralAudio } from '../core/audio';
 import type { SkyAndAtmosphere } from './SkyAndAtmosphere';
 
 export type EnemyArchetype = 'bandit' | 'sentinel' | 'shadow_boss';
+export type CombatFeedbackStage = 'none' | 'approach' | 'telegraph' | 'dodged' | 'hit' | 'escaped';
+
+export interface BanditHudGuidance {
+  title: string;
+  description: string;
+  badge: string;
+  stage: CombatFeedbackStage;
+}
 
 export interface CombatCallbacks {
   getWorldGroundY: (x: number, z: number) => number;
@@ -164,7 +172,7 @@ function drawHpBillboard(
   ctx.font = 'bold 20px "PingFang SC", sans-serif';
   ctx.textAlign = 'center';
   ctx.fillStyle = windup ? '#ff9d9d' : '#fff3d2';
-  ctx.fillText(label, 128, 28);
+  ctx.fillText(windup ? `${label} ⚠` : label, 128, 28);
 
   const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
   ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
@@ -201,6 +209,17 @@ export class CombatSystem {
   private magicCrystal: THREE.Mesh;
   private scimitarAttached = false;
   private shadowBossActiveFn: () => boolean = () => true;
+  private firstBanditDone = false;
+  private banditApproachShown = false;
+  private firstTelegraphShown = false;
+  private firstDodgeShown = false;
+  private firstHitShown = false;
+  private inDangerLastFrame = false;
+  private inActiveFight = false;
+  private justDefeatedPlayer = false;
+  private nearestBanditDist = 999;
+  private activeFeedbackStage: CombatFeedbackStage = 'none';
+  private feedbackTimer = 0;
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -249,6 +268,74 @@ export class CombatSystem {
 
   public setShadowBossEnabledCheck(fn: () => boolean): void {
     this.shadowBossActiveFn = fn;
+  }
+
+  public setFirstBanditDone(done: boolean): void {
+    this.firstBanditDone = done;
+    if (done) {
+      this.banditApproachShown = true;
+      this.firstTelegraphShown = true;
+      this.firstDodgeShown = true;
+      this.firstHitShown = true;
+    }
+  }
+
+  public getBanditHudGuidance(): BanditHudGuidance | null {
+    if (this.activeFeedbackStage === 'escaped' && this.feedbackTimer > 0) {
+      return {
+        stage: 'escaped',
+        badge: '✦ 脱离危险',
+        title: '✧ 已脱离沙盗警戒',
+        description: '离开敌方警戒范围即可安全喘息，体力将缓慢恢复。'
+      };
+    }
+    if (this.firstBanditDone) return null;
+    if (!this.inActiveFight && this.nearestBanditDist > 14.5 && this.feedbackTimer <= 0) return null;
+
+    if (this.activeFeedbackStage === 'telegraph' && this.feedbackTimer > 0) {
+      return {
+        stage: 'telegraph',
+        badge: '⚠ 红圈预警',
+        title: '⚔ 沙盗遭遇 · 侧移避刀',
+        description: '红圈亮起！快向侧面移动避开斩击，落刀后再按攻击反击！'
+      };
+    }
+    if (this.activeFeedbackStage === 'dodged' && this.feedbackTimer > 0) {
+      return {
+        stage: 'dodged',
+        badge: '✦ 侧移成功',
+        title: '⚔ 沙盗遭遇 · 趁隙反击',
+        description: '躲开落刀了！趁沙盗收招破绽点击右下角攻击键反击！'
+      };
+    }
+    if (this.activeFeedbackStage === 'hit' && this.feedbackTimer > 0) {
+      return {
+        stage: 'hit',
+        badge: '✦ 攻击命中',
+        title: '⚔ 沙盗遭遇 · 乘胜连击',
+        description: '攻击命中！可继续连招压制，红圈再亮时记得侧移躲避。'
+      };
+    }
+    return {
+      stage: 'approach',
+      badge: '⚔ 首战引导',
+      title: '⚔ 绿洲遭遇 · 沙盗巡逻',
+      description: '红圈亮起时侧移躲刀，落刀后反击（可随时跑开脱离战斗）。'
+    };
+  }
+
+  public getCombatDebugState() {
+    return {
+      inActiveFight: this.inActiveFight,
+      feedbackStage: this.activeFeedbackStage,
+      feedbackTimer: Number(this.feedbackTimer.toFixed(2)),
+      firstBanditDone: this.firstBanditDone,
+      banditApproachShown: this.banditApproachShown,
+      firstTelegraphShown: this.firstTelegraphShown,
+      firstDodgeShown: this.firstDodgeShown,
+      firstHitShown: this.firstHitShown,
+      nearestBanditDist: Number(this.nearestBanditDist.toFixed(2))
+    };
   }
 
   public cycleMode(explicitIdx?: number): CombatMode {
@@ -312,8 +399,8 @@ export class CombatSystem {
       holder.add(bb.sprite);
 
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.85, 1.15, 24),
-        new THREE.MeshBasicMaterial({ color: 0xff3b52, transparent: true, opacity: 0.78, side: THREE.DoubleSide })
+        new THREE.RingGeometry(1.1, 1.55, 28),
+        new THREE.MeshBasicMaterial({ color: 0xff3b52, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
       );
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 0.08;
@@ -548,11 +635,29 @@ export class CombatSystem {
       e.vz += (dz / d) * knock;
     }
     this.cb.audio.playEnemyHit(crit);
-    this.cb.skyAtmo.spawnDust(e.group.position.x, e.group.position.y + 1.0, e.group.position.z, crit ? 12 : 7, crit);
+    this.cb.skyAtmo.spawnDust(e.group.position.x, e.group.position.y + 1.0, e.group.position.z, crit ? 14 : 9, crit);
+    this.spawnHitBurstVfx(e.group.position, crit);
     drawHpBillboard(e.hpCtx, e.hpTex, e.name, e.hp, e.maxHp, false);
+
+    if (!this.firstBanditDone && e.archetype === 'bandit' && e.hp > 0) {
+      if (!this.firstHitShown) {
+        this.firstHitShown = true;
+        this.activeFeedbackStage = 'hit';
+        this.feedbackTimer = 2.2;
+        this.cb.showSubtitle(`✦ 攻击命中${e.name}（-${dmg} 体力）！趁收招破绽继续连招！`, 2100);
+      } else if (this.activeFeedbackStage !== 'telegraph') {
+        this.activeFeedbackStage = 'hit';
+        this.feedbackTimer = 1.6;
+      }
+    }
 
     if (e.hp <= 0) {
       e.dead = true;
+      if (e.archetype === 'bandit') {
+        this.firstBanditDone = true;
+        this.activeFeedbackStage = 'none';
+        this.feedbackTimer = 0;
+      }
       e.respawnTimer = e.archetype === 'shadow_boss' ? 999999 : 45;
       e.group.visible = false;
       e.telegraphRing.visible = false;
@@ -567,6 +672,30 @@ export class CombatSystem {
       }
       this.cb.onEnemyDefeated(e.archetype);
     }
+  }
+
+  private spawnHitBurstVfx(pos: THREE.Vector3, crit: boolean): void {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.28, crit ? 0.92 : 0.72, 20),
+      new THREE.MeshBasicMaterial({
+        color: crit ? 0xffe46b : 0x74f7ff,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      })
+    );
+    ring.position.set(pos.x, pos.y + 1.1, pos.z);
+    ring.rotation.x = -Math.PI * 0.25;
+    ring.rotation.y = this.aladdin.rotation.y;
+    this.scene.add(ring);
+    this.vfxList.push({
+      mesh: ring,
+      age: 0,
+      life: 0.26,
+      expandRate: crit ? 6.2 : 4.8,
+      spinSpeed: 8
+    });
   }
 
   public getActiveAnimOverride(): { state: AnimState; progress: number } | null {
@@ -674,6 +803,12 @@ export class CombatSystem {
       }
     }
 
+    this.feedbackTimer = Math.max(0, this.feedbackTimer - dt);
+    if (this.feedbackTimer <= 0 && this.activeFeedbackStage === 'escaped') {
+      this.activeFeedbackStage = 'none';
+    }
+    this.nearestBanditDist = 999;
+
     let inActiveFight = false;
     for (const e of this.enemies) {
       if (e.dead) {
@@ -698,9 +833,25 @@ export class CombatSystem {
       if (e.attackCooldown > 0) e.attackCooldown = Math.max(0, e.attackCooldown - dt);
 
       const dToPlayer = Math.hypot(this.aladdin.position.x - e.group.position.x, this.aladdin.position.z - e.group.position.z);
+      if (e.archetype === 'bandit' && dToPlayer < this.nearestBanditDist) {
+        this.nearestBanditDist = dToPlayer;
+      }
       const dToHome = Math.hypot(e.home.x - e.group.position.x, e.home.z - e.group.position.z);
       const engaged = !combatSuppressed && dToPlayer < e.aggroRadius && dToHome < e.leashRadius;
       if (engaged) inActiveFight = true;
+
+      if (
+        !combatSuppressed &&
+        !this.firstBanditDone &&
+        !this.banditApproachShown &&
+        e.archetype === 'bandit' &&
+        dToPlayer <= 14.5
+      ) {
+        this.banditApproachShown = true;
+        this.activeFeedbackStage = 'approach';
+        this.feedbackTimer = 4.5;
+        this.cb.showSubtitle('✦ 前方有沙盗出没！红圈亮起时侧移躲刀，落刀后反击！', 3000);
+      }
 
       e.hpBarSprite.visible = dToPlayer < 15 && (engaged || e.hp < e.maxHp);
 
@@ -714,14 +865,23 @@ export class CombatSystem {
               ? 'villain_sentinel_roar'
               : 'villain_bandit_taunt';
           this.cb.audio.playVoice(vId);
-          this.cb.showSubtitle(
-            e.archetype === 'shadow_boss'
-              ? '魔导师暗影：“不自量力的小鬼！让我见识你的弯刀与秘法吧！”'
-              : e.archetype === 'sentinel'
-              ? '黑曜石守卫：“擅闯狮窟外域者，接我黑曜石重戟！”'
-              : '沙盗：“站住小子！这片沙海的宝物归我们沙盗所有！”',
-            2600
-          );
+          if (e.archetype === 'bandit' && !this.firstBanditDone) {
+            this.banditApproachShown = true;
+            // Fair opening grace window on first Bandit encounter so player can read HUD without immediate hit
+            e.attackCooldown = Math.max(e.attackCooldown, 1.15);
+            this.activeFeedbackStage = 'approach';
+            this.feedbackTimer = 4.2;
+            this.cb.showSubtitle('沙盗：“站住！宝物归我们！”（提示：红圈亮起时侧移，落刀后反击）', 2800);
+          } else {
+            this.cb.showSubtitle(
+              e.archetype === 'shadow_boss'
+                ? '魔导师暗影：“不自量力的小鬼！让我见识你的弯刀与秘法吧！”'
+                : e.archetype === 'sentinel'
+                ? '黑曜石守卫：“擅闯狮窟外域者，接我黑曜石重戟！”'
+                : '沙盗：“站住小子！这片沙海的宝物归我们沙盗所有！”',
+              2600
+            );
+          }
         }
 
         const dirX = (this.aladdin.position.x - e.group.position.x) / Math.max(0.01, dToPlayer);
@@ -731,7 +891,11 @@ export class CombatSystem {
         if (e.windupTimer > 0) {
           e.windupTimer -= dt;
           e.telegraphRing.visible = true;
-          e.telegraphRing.scale.setScalar(0.9 + Math.sin(elapsed * 22) * 0.14);
+          const firstTele = !this.firstBanditDone && e.archetype === 'bandit';
+          e.telegraphRing.scale.setScalar((firstTele ? 1.15 : 0.96) + Math.sin(elapsed * 22) * 0.16);
+          const ringMat = e.telegraphRing.material as THREE.MeshBasicMaterial;
+          ringMat.color.setHex(e.windupTimer < 0.22 ? 0xffaa2c : 0xff2e4c);
+          ringMat.opacity = 0.92;
           if (e.windupTimer <= 0) {
             e.telegraphRing.visible = false;
             e.attackAnimTimer = 0.35;
@@ -740,14 +904,39 @@ export class CombatSystem {
             if (e.archetype === 'shadow_boss') {
               this.fireEnemyMagicBolt(e);
               this.cb.audio.playMagicCast(false);
-            } else if (dToPlayer < e.attackRange + 0.55) {
+            } else if (dToPlayer < e.attackRange + 0.15) {
               this.cb.audio.playSwordSlash(1);
               this.damagePlayer(e.damage);
+            } else {
+              this.cb.audio.playSwordSlash(1);
+              this.cb.skyAtmo.spawnDust(
+                e.group.position.x + dirX * 1.3,
+                e.group.position.y + 0.9,
+                e.group.position.z + dirZ * 1.3,
+                8,
+                false
+              );
+              if (!this.firstBanditDone && e.archetype === 'bandit' && !this.firstDodgeShown) {
+                this.firstDodgeShown = true;
+                this.activeFeedbackStage = 'dodged';
+                this.feedbackTimer = 2.4;
+                this.cb.showSubtitle('✦ 漂亮侧移躲开落刀！趁沙盗收招破绽点击攻击反击！', 2200);
+              }
             }
           }
         } else if (dToPlayer <= e.attackRange && e.attackCooldown <= 0) {
-          e.windupTimer = e.windupDuration;
+          const isFirstBanditWindup = !this.firstBanditDone && e.archetype === 'bandit' && !this.firstTelegraphShown;
+          e.windupTimer = isFirstBanditWindup ? 1.25 : e.windupDuration;
           drawHpBillboard(e.hpCtx, e.hpTex, e.name, e.hp, e.maxHp, true);
+          if (!this.firstBanditDone && e.archetype === 'bandit') {
+            this.cb.audio.playTelegraphAlert();
+            if (!this.firstTelegraphShown) {
+              this.firstTelegraphShown = true;
+              this.activeFeedbackStage = 'telegraph';
+              this.feedbackTimer = 2.5;
+              this.cb.showSubtitle('⚠ 红圈亮起！快向侧面移动躲开斩击，落刀后再反击！', 2400);
+            }
+          }
         } else if (dToPlayer > e.attackRange * 0.85) {
           const chaseSpd = e.archetype === 'bandit' ? 3.7 : e.archetype === 'sentinel' ? 2.8 : 2.2;
           e.vx += (dirX * chaseSpd - e.vx) * Math.min(1, dt * 6);
@@ -800,6 +989,18 @@ export class CombatSystem {
       }
     }
 
+    if (this.inDangerLastFrame && !inActiveFight && !this.justDefeatedPlayer && !combatSuppressed) {
+      if (this.activeFeedbackStage !== 'none' || !this.firstBanditDone) {
+        this.activeFeedbackStage = 'escaped';
+        this.feedbackTimer = 2.8;
+        this.cb.audio.playDisengageRelief();
+        this.cb.showSubtitle('✦ 已脱离危险区域，体力正在缓慢恢复。', 2400);
+      }
+    }
+    this.inDangerLastFrame = inActiveFight;
+    this.inActiveFight = inActiveFight;
+    this.justDefeatedPlayer = false;
+
     if (inActiveFight) {
       this.outOfCombatTimer = 0;
     } else {
@@ -819,6 +1020,10 @@ export class CombatSystem {
     this.cb.audio.playPlayerHurt();
     this.cb.onPlayerHurtUI();
     if (this.playerHp <= 0) {
+      this.justDefeatedPlayer = true;
+      this.inDangerLastFrame = false;
+      this.activeFeedbackStage = 'none';
+      this.feedbackTimer = 0;
       this.playerHp = this.playerMaxHp;
       this.cb.onPlayerDefeated();
     }

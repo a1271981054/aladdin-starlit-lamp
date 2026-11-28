@@ -1029,8 +1029,13 @@ btnHome.addEventListener('click', () => {
   titleScreen.classList.remove('hidden');
 });
 
-// Honor-of-Kings Dynamic Floating Virtual Joystick (rests in corner, relocates under finger touch inside zone)
+// Honor-of-Kings Dynamic Floating Virtual Joystick:
+// - Visual disc clamps inward so it stays visible inside the touch zone.
+// - Input origin is ALWAYS the true initial touch point (zero drift on edge taps).
+// - All held touch controls track their own pointerId so multi-touch never cross-resets.
 let joyPointerId: number | null = null;
+let descendPointerId: number | null = null;
+let jumpPointerId: number | null = null;
 let joyOriginX = 0;
 let joyOriginY = 0;
 const JOY_DEADZONE = 0.18;
@@ -1065,7 +1070,7 @@ function updateJoystickFromPointer(clientX: number, clientY: number): void {
 joyTouchZone.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
-  if (joyPointerId !== null) return;
+  if (joyPointerId !== null || e.pointerId === descendPointerId || e.pointerId === jumpPointerId) return;
   joyPointerId = e.pointerId;
   try {
     joyTouchZone.setPointerCapture(e.pointerId);
@@ -1073,13 +1078,14 @@ joyTouchZone.addEventListener('pointerdown', (e) => {
     // Ignore synthetic/non-active pointer capture failures
   }
 
-  // Measure resting position cleanly, then relocate ring directly to finger contact inside zone
+  // Clamp only the visual disc inside the zone; keep raw contact as input zero point.
   touchJoystick.style.transform = 'translate(0px, 0px)';
   const restRect = touchJoystick.getBoundingClientRect();
   const zoneRect = joyTouchZone.getBoundingClientRect();
-  const pad = Math.min(restRect.width, restRect.height) * 0.44;
-  const targetX = Math.max(zoneRect.left + pad, Math.min(zoneRect.right - pad, e.clientX));
-  const targetY = Math.max(zoneRect.top + pad, Math.min(zoneRect.bottom - pad, e.clientY));
+  const padX = restRect.width * 0.5 + 4;
+  const padY = restRect.height * 0.5 + 4;
+  const targetX = Math.max(zoneRect.left + padX, Math.min(zoneRect.right - padX, e.clientX));
+  const targetY = Math.max(zoneRect.top + padY, Math.min(zoneRect.bottom - padY, e.clientY));
   const sdx = targetX - (restRect.left + restRect.width * 0.5);
   const sdy = targetY - (restRect.top + restRect.height * 0.5);
   const tx = input.forceLandscapeRotated ? sdy : sdx;
@@ -1087,8 +1093,8 @@ joyTouchZone.addEventListener('pointerdown', (e) => {
   touchJoystick.style.transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px)`;
   touchJoystick.classList.add('is-active');
 
-  joyOriginX = targetX;
-  joyOriginY = targetY;
+  joyOriginX = e.clientX;
+  joyOriginY = e.clientY;
   updateJoystickFromPointer(e.clientX, e.clientY);
 });
 
@@ -1099,7 +1105,7 @@ joyTouchZone.addEventListener('pointermove', (e) => {
 });
 
 const resetJoy = (e: PointerEvent) => {
-  if (e.pointerId !== joyPointerId) return;
+  if (joyPointerId === null || e.pointerId !== joyPointerId) return;
   joyPointerId = null;
   touchJoystick.classList.remove('is-active');
   touchJoystick.style.transform = 'translate(0px, 0px)';
@@ -1108,6 +1114,7 @@ const resetJoy = (e: PointerEvent) => {
 };
 joyTouchZone.addEventListener('pointerup', resetJoy);
 joyTouchZone.addEventListener('pointercancel', resetJoy);
+joyTouchZone.addEventListener('lostpointercapture', resetJoy);
 window.addEventListener('pointerup', resetJoy);
 window.addEventListener('pointercancel', resetJoy);
 
@@ -1126,13 +1133,24 @@ btnTouchAttack.addEventListener('pointerdown', (e) => {
 btnTouchDescend.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  if (descendPointerId === null) {
+    descendPointerId = e.pointerId;
+    try {
+      btnTouchDescend.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic capture failures
+    }
+  }
   input.descendHeld = true;
 });
-const releaseDescend = () => {
+const releaseDescend = (e: PointerEvent) => {
+  if (descendPointerId === null || e.pointerId !== descendPointerId) return;
+  descendPointerId = null;
   input.descendHeld = false;
 };
 btnTouchDescend.addEventListener('pointerup', releaseDescend);
 btnTouchDescend.addEventListener('pointercancel', releaseDescend);
+btnTouchDescend.addEventListener('lostpointercapture', releaseDescend);
 window.addEventListener('pointerup', releaseDescend);
 window.addEventListener('pointercancel', releaseDescend);
 
@@ -1152,14 +1170,39 @@ btnTouchCarpet.addEventListener('pointerdown', (e) => {
 btnTouchJump.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
+  if (jumpPointerId === null) {
+    jumpPointerId = e.pointerId;
+    try {
+      btnTouchJump.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic capture failures
+    }
+  }
   input.queueJump();
   input.ascendHeld = true;
 });
-const releaseJump = () => {
+const releaseJump = (e: PointerEvent) => {
+  if (jumpPointerId === null || e.pointerId !== jumpPointerId) return;
+  jumpPointerId = null;
   input.ascendHeld = false;
 };
 btnTouchJump.addEventListener('pointerup', releaseJump);
 btnTouchJump.addEventListener('pointercancel', releaseJump);
+btnTouchJump.addEventListener('lostpointercapture', releaseJump);
+window.addEventListener('pointerup', releaseJump);
+window.addEventListener('pointercancel', releaseJump);
+
+window.addEventListener('blur', () => {
+  joyPointerId = null;
+  descendPointerId = null;
+  jumpPointerId = null;
+  input.descendHeld = false;
+  input.ascendHeld = false;
+  touchJoystick.classList.remove('is-active');
+  touchJoystick.style.transform = 'translate(0px, 0px)';
+  joyKnob.style.transform = 'translate(0px, 0px)';
+  input.setJoystickVector(0, 0);
+});
 
 btnTouchInteract.addEventListener('pointerdown', (e) => {
   e.preventDefault();
