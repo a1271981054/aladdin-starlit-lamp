@@ -43,48 +43,86 @@ interface CachedSceneEntry {
   animations: THREE.AnimationClip[];
 }
 
+const NO_SHADOW_MODELS = new Set([
+  'lantern',
+  'treasure_chest',
+  'lamp',
+  'marble_bench',
+  'palace_dome',
+  'cave_tiger_gate',
+  'genie'
+]);
+
 const loader = new GLTFLoader();
 loader.setMeshoptDecoder(MeshoptDecoder);
 const sceneCache = new Map<string, CachedSceneEntry>();
+const inflightCache = new Map<string, Promise<CachedSceneEntry | null>>();
+
+function loadWithTimeout<T>(promise: Promise<T>, timeoutMs = 12000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(`GLB load timeout after ${timeoutMs}ms`)), timeoutMs);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 async function getCachedScene(modelName: string): Promise<CachedSceneEntry | null> {
   const hit = sceneCache.get(modelName);
   if (hit) return hit;
 
+  const inflight = inflightCache.get(modelName);
+  if (inflight) return inflight;
+
   const url = `./models/${modelName}.glb`;
-  try {
-    const gltf = await loader.loadAsync(url);
-    let hasSkinned = false;
-    let totalVerts = 0;
-    gltf.scene.traverse((obj) => {
-      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
-        hasSkinned = true;
-      }
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh;
-        mesh.userData.sharedAsset = true;
-        const vCount = mesh.geometry?.attributes?.position?.count ?? 0;
-        totalVerts += vCount;
-        mesh.castShadow = vCount < 150000;
-        mesh.receiveShadow = true;
-        const mat = mesh.material;
-        if (mat && !Array.isArray(mat) && 'roughness' in mat) {
-          const std = mat as THREE.MeshStandardMaterial;
-          std.roughness = Math.min(std.roughness, 0.82);
+  const skipShadow = NO_SHADOW_MODELS.has(modelName);
+  const task = (async (): Promise<CachedSceneEntry | null> => {
+    try {
+      const gltf = await loadWithTimeout(loader.loadAsync(url), 12000);
+      let hasSkinned = false;
+      let totalVerts = 0;
+      gltf.scene.traverse((obj) => {
+        if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+          hasSkinned = true;
         }
-      }
-    });
-    const entry: CachedSceneEntry = {
-      scene: gltf.scene,
-      hasSkinned,
-      isHighPoly: totalVerts >= 150000,
-      animations: gltf.animations ?? []
-    };
-    sceneCache.set(modelName, entry);
-    return entry;
-  } catch {
-    return null;
-  }
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          mesh.userData.sharedAsset = true;
+          const vCount = mesh.geometry?.attributes?.position?.count ?? 0;
+          totalVerts += vCount;
+          mesh.castShadow = !skipShadow && vCount < 65000;
+          mesh.receiveShadow = true;
+          const mat = mesh.material;
+          if (mat && !Array.isArray(mat) && 'roughness' in mat) {
+            const std = mat as THREE.MeshStandardMaterial;
+            std.roughness = Math.min(std.roughness, 0.82);
+          }
+        }
+      });
+      const entry: CachedSceneEntry = {
+        scene: gltf.scene,
+        hasSkinned,
+        isHighPoly: !skipShadow && totalVerts >= 65000,
+        animations: gltf.animations ?? []
+      };
+      sceneCache.set(modelName, entry);
+      return entry;
+    } catch {
+      return null;
+    } finally {
+      inflightCache.delete(modelName);
+    }
+  })();
+
+  inflightCache.set(modelName, task);
+  return task;
 }
 
 /**

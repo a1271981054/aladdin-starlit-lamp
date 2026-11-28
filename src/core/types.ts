@@ -96,6 +96,7 @@ export interface InventoryState {
   stamina: number;
   mood: TimeMood;
   timeLabel: string;
+  clockPhase?: 'day' | 'night';
 }
 
 export interface CavePostcardOptions {
@@ -125,6 +126,7 @@ export interface GameUI {
   ) => void;
   hideFinaleModal: () => void;
   updateHudState: (inv: InventoryState, mapState: MinimapState) => void;
+  captureScreenshot?: () => string;
   goToChapter: (id: ChapterId) => void;
 }
 

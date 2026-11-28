@@ -1,9 +1,5 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ProceduralAudio } from './core/audio';
 import { InputController } from './core/input';
 import { hasSaveData } from './core/saveSystem';
@@ -24,30 +20,24 @@ const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({
   canvas,
   antialias: true,
-  preserveDrawingBuffer: true
+  powerPreference: 'default',
+  preserveDrawingBuffer: false
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+const isCompactViewport =
+  window.matchMedia('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) <= 768;
+const maxDeviceDpr = Math.min(window.devicePixelRatio || 1, isCompactViewport ? 1.25 : 1.5);
+let currentDpr = maxDeviceDpr;
+renderer.setPixelRatio(currentDpr);
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.autoUpdate = false;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.toneMappingExposure = 1.12;
 
 const pmrem = new THREE.PMREMGenerator(renderer);
 const envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-
-const composer = new EffectComposer(renderer);
-const renderPass = new RenderPass(new THREE.Scene(), new THREE.PerspectiveCamera());
-const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.3,
-  0.45,
-  0.86
-);
-const outputPass = new OutputPass();
-composer.addPass(renderPass);
-composer.addPass(bloomPass);
-composer.addPass(outputPass);
+pmrem.dispose();
 
 const input = new InputController(canvas);
 const audio = new ProceduralAudio();
@@ -70,6 +60,8 @@ const hudChapter = document.getElementById('hud-chapter')!;
 const hudQuest = document.getElementById('hud-quest')!;
 const hudSubhint = document.getElementById('hud-subhint')!;
 const btnClock = document.getElementById('btn-clock')!;
+const clockIcon = document.getElementById('clock-icon') as HTMLImageElement;
+const clockLabel = document.getElementById('clock-label')!;
 const btnQuests = document.getElementById('btn-quests')!;
 const btnMap = document.getElementById('btn-map')!;
 const minimapWrap = document.getElementById('minimap-wrap')!;
@@ -83,6 +75,7 @@ const btnZenExit = document.getElementById('btn-zen-exit')!;
 const btnShare = document.getElementById('btn-share')!;
 const btnSave = document.getElementById('btn-save')!;
 const btnAudio = document.getElementById('btn-audio')!;
+const btnAudioImg = document.getElementById('btn-audio-img') as HTMLImageElement;
 const btnHome = document.getElementById('btn-home')!;
 const chapterDropdown = document.getElementById('chapter-dropdown')!;
 const chapterDropdownBtn = document.getElementById('chapter-dropdown-btn')!;
@@ -152,6 +145,15 @@ let lastMapState: MinimapState | null = null;
 let lastInv: InventoryState | null = null;
 let activeQbTab: 'main' | 'side' = 'main';
 let loadToken = 0;
+let lastClockPhase: 'day' | 'night' = 'day';
+
+function captureCanvasDataUrl(): string {
+  if (activeWorld) {
+    renderer.shadowMap.needsUpdate = true;
+    renderer.render(activeWorld.scene, activeWorld.camera);
+  }
+  return canvas.toDataURL('image/png');
+}
 
 const gameState: ChapterContext['state'] = {
   hasRoyalOutfit: false,
@@ -311,13 +313,19 @@ const ui: GameUI = {
     staminaWheel.classList.toggle('full', full);
     staminaWheel.classList.toggle('low', inv.stamina < 0.28);
     staminaArc.style.strokeDashoffset = `${((1 - inv.stamina) * 94.25).toFixed(2)}`;
-    btnClock.textContent = inv.timeLabel;
+    clockLabel.textContent = inv.timeLabel;
+    const phase = inv.clockPhase ?? 'day';
+    if (phase !== lastClockPhase) {
+      lastClockPhase = phase;
+      clockIcon.src = phase === 'day' ? './ui/icon_clock_day.png' : './ui/icon_clock_night.png';
+    }
     lastMapState = mapState;
     mapRenderer.renderMinimap(mapState);
     if (!mapModal.classList.contains('hidden')) {
       mapRenderer.renderFullMap(mapState);
     }
   },
+  captureScreenshot: captureCanvasDataUrl,
   goToChapter(id: ChapterId) {
     void enterOpenWorld(id, false);
   }
@@ -330,11 +338,11 @@ const ctx: ChapterContext = {
   state: gameState
 };
 
-function setProgress(pct: number): void {
+function setProgress(pct: number, stageText = '正在构建阿格拉巴全境'): void {
   const v = Math.max(0, Math.min(100, Math.round(pct)));
   loadingBar.style.width = `${v}%`;
   loadingLampThumb.style.left = `${v}%`;
-  loadingPercent.textContent = `正在构建阿格拉巴全境 · ${v}%`;
+  loadingPercent.textContent = `${stageText} · ${v}%`;
 }
 
 function populateFastTravelList(): void {
@@ -414,7 +422,7 @@ async function enterOpenWorld(
   loadingTag.textContent = mode === 'saved' ? '读取存档 · 阿格拉巴' : meta.tag;
   loadingTitle.textContent = mode === 'saved' ? '欢迎回到星夜城邦' : meta.title;
   loadingQuote.textContent = meta.quote;
-  setProgress(15);
+  setProgress(10, '正在准备开放世界');
 
   ui.hideWishModal();
   ui.hideCavePostcardModal();
@@ -434,25 +442,22 @@ async function enterOpenWorld(
   gameState.useSavedGame = hydrateExistingSave;
 
   if (!activeWorld) {
-    let pct = 18;
-    const progressTimer = window.setInterval(() => {
-      pct = Math.min(88, pct + 7);
-      setProgress(pct);
-    }, 120);
-
     try {
-      const world = await createOpenWorld(ctx);
-      window.clearInterval(progressTimer);
+      const world = await createOpenWorld(ctx, (pct, label) => {
+        if (token === loadToken) {
+          setProgress(pct, label ?? '正在构建阿格拉巴全境');
+        }
+      });
       if (token !== loadToken) {
         world.dispose();
         return;
       }
       world.scene.environment = envTexture;
-      world.scene.environmentIntensity = 0.25;
+      world.scene.environmentIntensity = 0.28;
       activeWorld = world;
     } catch (err) {
-      window.clearInterval(progressTimer);
       console.error('Failed to initialize OpenWorld:', err);
+      setProgress(100, '加载恢复中，请重试');
       return;
     }
   }
@@ -464,12 +469,10 @@ async function enterOpenWorld(
     activeWorld.jumpToChapterBeat(id);
     syncDropdownSelection(id);
   }
-  renderPass.scene = activeWorld.scene;
-  renderPass.camera = activeWorld.camera;
   resizeViewport();
 
-  setProgress(100);
-  await new Promise((r) => setTimeout(r, 150));
+  setProgress(100, '欢迎来到阿格拉巴');
+  await new Promise((r) => setTimeout(r, 90));
   if (token !== loadToken) return;
 
   loadingScreen.classList.add('hidden');
@@ -574,7 +577,8 @@ fullCanvas.addEventListener('click', (e) => {
 btnAudio.addEventListener('click', () => {
   audio.unlock();
   const muted = audio.toggleMute();
-  btnAudio.textContent = muted ? '🔇' : '🔊';
+  btnAudioImg.src = muted ? './ui/btn_audio_off.png' : './ui/btn_audio_on.png';
+  btnAudio.classList.toggle('muted', muted);
 });
 
 async function shareGameLink(): Promise<void> {
@@ -640,7 +644,6 @@ function resizeViewport(): void {
   const { w, h, forced } = getLogicalViewport();
   input.forceLandscapeRotated = forced;
   renderer.setSize(w, h, false);
-  composer.setSize(w, h);
   if (activeWorld) {
     activeWorld.camera.aspect = w / h;
     activeWorld.camera.updateProjectionMatrix();
@@ -700,7 +703,7 @@ async function toggleFullscreen(): Promise<void> {
       ui.showSubtitle('✦ 已开启沉浸视界（iOS 浏览器点分享「添加到主屏幕」可全屏无地址栏）', 3600);
     }
   } else {
-    ui.showSubtitle('✦ 已进入全屏沉浸模式（再点 ⛶ 或按 Esc 退出）', 2600);
+    ui.showSubtitle('✦ 已进入全屏沉浸模式（再次点击全屏按钮或按 Esc 退出）', 2600);
   }
   resizeViewport();
 }
@@ -741,7 +744,7 @@ async function toggleLandscapeMode(): Promise<void> {
 
     if (!lockedNatively || window.innerHeight >= window.innerWidth) {
       document.body.classList.add('force-landscape');
-      ui.showSubtitle('✦ 已切换横屏宽视野模式（横握手机体验更佳，再点 ⟳ 恢复）', 3200);
+      ui.showSubtitle('✦ 已切换横屏宽视野模式（横握手机体验更佳，再点横屏按钮恢复）', 3200);
     } else {
       ui.showSubtitle('✦ 已切换至原生横屏全屏模式', 2600);
     }
@@ -749,7 +752,7 @@ async function toggleLandscapeMode(): Promise<void> {
     return;
   }
 
-  ui.showSubtitle('✦ 当前已处于横屏宽视野，点击 ⛶ 可切换全屏沉浸模式', 2600);
+  ui.showSubtitle('✦ 当前已处于横屏宽视野，点击全屏按钮可切换全屏沉浸模式', 2600);
   syncDisplayModeButtons();
 }
 
@@ -901,15 +904,82 @@ resizeViewport();
 
 const clock = new THREE.Clock();
 let totalElapsed = 0;
+let lastFrameMs = 0;
+let renderFrameCount = 0;
+let perfAccumMs = 0;
+let perfFrames = 0;
+let pausedLastFrame = false;
+const MIN_FRAME_INTERVAL_MS = 1000 / 60 - 1.5;
 
-function animate(): void {
+(window as unknown as { __aladdinPerf?: () => unknown }).__aladdinPerf = () => {
+  let activePointLights = 0;
+  if (activeWorld) {
+    activeWorld.scene.traverse((obj) => {
+      if ((obj as THREE.PointLight).isPointLight && obj.visible) {
+        activePointLights += 1;
+      }
+    });
+  }
+  return {
+    drawCalls: renderer.info.render.calls,
+    triangles: renderer.info.render.triangles,
+    geometries: renderer.info.memory.geometries,
+    textures: renderer.info.memory.textures,
+    pixelRatio: currentDpr,
+    renderFrames: renderFrameCount,
+    activePointLights
+  };
+};
+
+function isRenderPaused(): boolean {
+  if (document.hidden) return true;
+  if (!titleScreen.classList.contains('hidden')) return true;
+  if (!mapModal.classList.contains('hidden')) return true;
+  if (!questBoardModal.classList.contains('hidden')) return true;
+  return false;
+}
+
+function animate(now = 0): void {
   requestAnimationFrame(animate);
+  if (isRenderPaused()) {
+    pausedLastFrame = true;
+    return;
+  }
+  if (pausedLastFrame) {
+    pausedLastFrame = false;
+    clock.getDelta();
+    lastFrameMs = now;
+  }
+  if (now - lastFrameMs < MIN_FRAME_INTERVAL_MS) {
+    return;
+  }
+  lastFrameMs = now;
+
+  const t0 = performance.now();
   const dt = Math.min(0.05, clock.getDelta());
   totalElapsed += dt;
 
   if (activeWorld) {
     activeWorld.update(dt, totalElapsed);
-    composer.render();
+    if (renderFrameCount % 2 === 0) {
+      renderer.shadowMap.needsUpdate = true;
+    }
+    renderer.render(activeWorld.scene, activeWorld.camera);
+    renderFrameCount += 1;
+
+    const frameCost = performance.now() - t0;
+    perfAccumMs += frameCost;
+    perfFrames += 1;
+    if (perfFrames >= 60) {
+      const avg = perfAccumMs / perfFrames;
+      if (avg > 26 && currentDpr > 0.9) {
+        currentDpr = Math.max(0.9, Number((currentDpr - 0.15).toFixed(2)));
+        renderer.setPixelRatio(currentDpr);
+        resizeViewport();
+      }
+      perfAccumMs = 0;
+      perfFrames = 0;
+    }
   }
 }
 

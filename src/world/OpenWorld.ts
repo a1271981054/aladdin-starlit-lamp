@@ -197,7 +197,19 @@ function createFallbackTigerGate(): THREE.Group {
   return g;
 }
 
-export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldController> {
+export async function createOpenWorld(
+  ctx: ChapterContext,
+  onProgress?: (pct: number, label?: string) => void
+): Promise<OpenWorldController> {
+  const nextFrame = () =>
+    new Promise<void>((resolve) => {
+      const done = () => resolve();
+      window.setTimeout(done, 32);
+      requestAnimationFrame(done);
+    });
+  onProgress?.(12, '正在雕琢沙海与绿洲地貌');
+  await nextFrame();
+
   const scene = new THREE.Scene();
   const fog = new THREE.FogExp2(0x3b2d52, 0.0055);
   scene.fog = fog;
@@ -206,20 +218,20 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   const initAspect = forced ? window.innerHeight / window.innerWidth : window.innerWidth / window.innerHeight;
   const camera = new THREE.PerspectiveCamera(56, initAspect, 0.1, 450);
 
-  // Rich Multi-Light Rig with high-res shadow frustum following Aladdin
+  // Rich Multi-Light Rig with tuned 1024 shadow frustum following Aladdin
   const hemi = new THREE.HemisphereLight(0x8870b5, 0x4f3220, 1.05);
   scene.add(hemi);
 
   const sun = new THREE.DirectionalLight(0xffbe7d, 2.35);
   sun.position.set(-45, 58, -40);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.mapSize.set(1024, 1024);
   sun.shadow.camera.near = 4;
-  sun.shadow.camera.far = 160;
-  sun.shadow.camera.left = -44;
-  sun.shadow.camera.right = 44;
-  sun.shadow.camera.top = 44;
-  sun.shadow.camera.bottom = -44;
+  sun.shadow.camera.far = 120;
+  sun.shadow.camera.left = -28;
+  sun.shadow.camera.right = 28;
+  sun.shadow.camera.top = 28;
+  sun.shadow.camera.bottom = -28;
   sun.shadow.bias = -0.0005;
   scene.add(sun);
   scene.add(sun.target);
@@ -732,37 +744,69 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   scene.add(shrineTable);
   colliders.push({ minX: -49.1, maxX: -46.9, minZ: -12.1, maxZ: -9.9, maxY: 5.5 });
 
-  // --- 3. TWO-STAGE TRIPO 3D MODEL LOADING (FAST STARTUP + PROGRESSIVE STREAMING) ---
+  // --- 3. TWO-STAGE TRIPO 3D MODEL LOADING (SLIM STAGE 1 + STAGGERED DEDUPED STREAMING) ---
+  onProgress?.(28, '正在搭建集市、狮窟与白玉王宫');
+  await nextFrame();
+
   const texLoader = new THREE.TextureLoader();
   let carpetTex: THREE.Texture | null = null;
-  try {
-    carpetTex = await texLoader.loadAsync('./textures/flying_carpet_uv.png');
-    carpetTex.colorSpace = THREE.SRGBColorSpace;
-  } catch {
-    carpetTex = null;
-  }
+  let stage1Done = 0;
+  const stage1Tick = (label: string) => {
+    stage1Done += 1;
+    onProgress?.(32 + Math.round((stage1Done / 4) * 50), label);
+  };
 
-  // Stage 1 (Blocking): Essential Bazaar characters, fountain, stalls & 4 NPC archetypes
-  const [aladdin, magician, fountainModel, npcMerchantTpl, npcGuardTpl, npcElderTpl, npcAstroTpl] = await Promise.all([
-    loadModelOrFallback('aladdin', 1.72, () => createAladdinMesh(false)),
-    loadModelOrFallback('magician', 1.86, () => createAladdinMesh(false)),
-    loadEnvModel('oasis_fountain', 4.6, createFallbackFountain, 0),
-    loadModelOrFallback('npc_merchant', 1.72, () => createAladdinMesh(false)),
-    loadModelOrFallback('npc_guard', 1.84, () => createAladdinMesh(false)),
-    loadModelOrFallback('npc_elder', 1.74, () => createAladdinMesh(false)),
-    loadModelOrFallback('npc_astronomer', 1.68, () => createAladdinMesh(false))
+  // Stage 1 (Blocking): Only the 4 essential hero/centerpiece assets
+  const [loadedCarpetTex, aladdin, magician, fountainModel] = await Promise.all([
+    texLoader
+      .loadAsync('./textures/flying_carpet_uv.png')
+      .then((tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        return tex;
+      })
+      .catch(() => null)
+      .finally(() => stage1Tick('正在编织魔毯与光影材质')),
+    loadModelOrFallback('aladdin', 1.72, () => createAladdinMesh(false)).finally(() =>
+      stage1Tick('正在唤醒阿拉丁与伙伴')
+    ),
+    loadModelOrFallback('magician', 1.86, () => createAladdinMesh(false)).finally(() =>
+      stage1Tick('正在唤出星夜角色与摊位')
+    ),
+    loadEnvModel('oasis_fountain', 4.6, createFallbackFountain, 0).finally(() =>
+      stage1Tick('正在引流集市喷泉星光')
+    )
   ]);
+  carpetTex = loadedCarpetTex;
 
-  // Stable placeholder roots for Stage-2 heroes & key props (so scene interactions & animations stay valid immediately)
+  // Stable placeholder roots for Stage-2 heroes, NPCs & key props (interactions/animations valid on frame 1)
   const princess = createAladdinMesh(false);
   const genie = new THREE.Group();
+  let genieAuraLight: THREE.PointLight | null = null;
   const tigerGateModel = new THREE.Group();
   const lampCaveModel = createOilLampMesh(false);
   const lampShrineModel = createOilLampMesh(true);
   const benchModel = new THREE.Group();
+  const merchantNpc = createAladdinMesh(false);
+  const bardNpc = createAladdinMesh(false);
+  const weaverNpc = createAladdinMesh(false);
+  const ferrymanNpc = createAladdinMesh(false);
+  const astronomerNpc = createAladdinMesh(false);
+  const guard1 = createAladdinMesh(false);
+  const guard2 = createAladdinMesh(false);
+  const citizenHeights = [1.7, 1.66, 1.76, 1.68, 1.74];
+  const citizenClones = citizenHeights.map(() => createAladdinMesh(false));
+
+  function markShadowKeep<T extends THREE.Object3D>(obj: T): T {
+    obj.userData.keepOnSwap = true;
+    return obj;
+  }
 
   function swapLoadedModelIntoHolder(holder: THREE.Group, loaded: THREE.Group): void {
+    const kept = holder.children.filter((ch) => ch.userData.keepOnSwap);
     holder.clear();
+    for (const k of kept) {
+      holder.add(k);
+    }
     for (const child of [...loaded.children]) {
       holder.add(child);
     }
@@ -791,23 +835,23 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   eyeLight.position.set(57, 7.5, -16);
   scene.add(eyeLight);
 
-  // Bazaar Stalls (Stage 1 immediate)
+  // Bazaar Stalls (placed with upfront box colliders; GLB geometry streams cleanly in Batch 1)
   const stallSpots: Array<{ x: number; z: number; ry: number }> = [
     { x: -11, z: 9, ry: Math.PI * 0.32 },
     { x: 11, z: 9, ry: -Math.PI * 0.35 },
     { x: -12, z: -13, ry: Math.PI * 0.72 },
     { x: 12, z: -15, ry: -Math.PI * 0.75 }
   ];
-  await Promise.all(
-    stallSpots.map(async (st) => {
-      const stall = await loadEnvModel('bazaar_stall', 3.4, () => new THREE.Group(), st.ry);
-      stall.position.set(st.x, getWorldGroundY(st.x, st.z), st.z);
-      scene.add(stall);
-      addObjectBoxCollider(stall, 0.25);
-    })
-  );
+  const stallHolders = stallSpots.map((st) => {
+    const g = new THREE.Group();
+    const gy = getWorldGroundY(st.x, st.z);
+    g.position.set(st.x, gy, st.z);
+    scene.add(g);
+    colliders.push({ minX: st.x - 1.9, maxX: st.x + 1.9, minZ: st.z - 1.9, maxZ: st.z + 1.9, maxY: gy + 3.6 });
+    return { holder: g, ry: st.ry };
+  });
 
-  // Treasure Chests beacons immediate, chest GLBs streamed in Stage 2
+  // Treasure Chests beacons immediate, chest GLBs streamed in Batch 2
   const chestSpots: Array<[number, number, number]> = [
     [92, -12, 0.3],
     [93, -17, -0.5],
@@ -847,7 +891,8 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   palaceTrueLampAura.position.set(0, 4.1, -67);
   scene.add(palaceTrueLampAura);
 
-  // Stage 2 (Non-blocking background asset stream for outer districts & heavy architectural GLBs)
+  // Stage 2 (Staggered non-blocking background streaming in 3 micro-batches with deduped GLBs)
+  let worldDisposed = false;
   void (async () => {
     const housePlacements: Array<{ x: number; z: number; h: number; ry: number }> = [
       { x: -17, z: 16, h: 7.4, ry: Math.PI * 0.25 },
@@ -885,23 +930,83 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       [-8, -55, 6.5],
       [8, -55, 6.5]
     ];
+    const pauseBatch = () => new Promise<void>((r) => window.setTimeout(r, 150));
 
     try {
+      // Micro-batch 1: Lion Cave essentials, Bazaar stalls, and shared Bazaar NPC archetypes
       await Promise.all([
-        loadModelOrFallback('princess', 1.66, () => createAladdinMesh(false)).then((m) => swapLoadedModelIntoHolder(princess, m)),
+        loadModelOrFallback('lamp', 0.95, () => createOilLampMesh(false), 0).then((m) =>
+          swapLoadedModelIntoHolder(lampCaveModel, m)
+        ),
+        loadModelOrFallback('lamp', 0.75, () => createOilLampMesh(true), 0).then((m) =>
+          swapLoadedModelIntoHolder(lampShrineModel, m)
+        ),
         loadModelOrFallback('genie', 4.3, () => new THREE.Group(), 0).then((m) => {
           swapLoadedModelIntoHolder(genie, m);
           const aura = new THREE.PointLight(0x4be3ff, 26, 22);
           aura.position.set(0, 2.2, 0);
           genie.add(aura);
+          genieAuraLight = aura;
         }),
-        loadEnvModel('cave_tiger_gate', 12.2, createFallbackTigerGate, -Math.PI / 2).then((m) => swapLoadedModelIntoHolder(tigerGateModel, m)),
-        loadModelOrFallback('lamp', 0.95, () => createOilLampMesh(false), 0).then((m) => swapLoadedModelIntoHolder(lampCaveModel, m)),
-        loadModelOrFallback('lamp', 0.75, () => createOilLampMesh(true), 0).then((m) => swapLoadedModelIntoHolder(lampShrineModel, m)),
+        loadEnvModel('cave_tiger_gate', 12.2, createFallbackTigerGate, -Math.PI / 2).then((m) =>
+          swapLoadedModelIntoHolder(tigerGateModel, m)
+        ),
+        ...stallHolders.map(async (sh) => {
+          const stall = await loadEnvModel('bazaar_stall', 3.4, () => new THREE.Group(), sh.ry);
+          swapLoadedModelIntoHolder(sh.holder, stall);
+        }),
+        loadModelOrFallback('npc_merchant', 1.72, () => createAladdinMesh(false)).then((m) =>
+          swapLoadedModelIntoHolder(merchantNpc, m)
+        ),
+        loadModelOrFallback('npc_merchant', 1.74, () => createAladdinMesh(false)).then((m) =>
+          swapLoadedModelIntoHolder(bardNpc, m)
+        ),
+        ...citizenHeights.map((ch, idx) =>
+          loadModelOrFallback('npc_merchant', ch, () => createAladdinMesh(false)).then((m) =>
+            swapLoadedModelIntoHolder(citizenClones[idx], m)
+          )
+        ),
+        loadModelOrFallback('npc_elder', 1.74, () => createAladdinMesh(false)).then((m) =>
+          swapLoadedModelIntoHolder(weaverNpc, m)
+        ),
+        loadModelOrFallback('npc_elder', 1.75, () => createAladdinMesh(false)).then((m) =>
+          swapLoadedModelIntoHolder(ferrymanNpc, m)
+        )
+      ]);
+      if (worldDisposed) return;
+      await pauseBatch();
+      if (worldDisposed) return;
+
+      // Micro-batch 2: Princess, Guards, Astronomer, Bench & Chests
+      await Promise.all([
+        loadModelOrFallback('princess', 1.66, () => createAladdinMesh(false)).then((m) =>
+          swapLoadedModelIntoHolder(princess, m)
+        ),
+        loadModelOrFallback('npc_guard', 1.84, () => createAladdinMesh(false)).then((m) =>
+          swapLoadedModelIntoHolder(guard1, m)
+        ),
+        loadModelOrFallback('npc_guard', 1.84, () => createAladdinMesh(false)).then((m) =>
+          swapLoadedModelIntoHolder(guard2, m)
+        ),
+        loadModelOrFallback('npc_astronomer', 1.68, () => createAladdinMesh(false)).then((m) =>
+          swapLoadedModelIntoHolder(astronomerNpc, m)
+        ),
         loadEnvModel('marble_bench', 1.35, () => new THREE.Group(), 0).then((m) => {
           swapLoadedModelIntoHolder(benchModel, m);
           addObjectBoxCollider(benchModel, 0.12);
         }),
+        ...chestSpots.map(async ([_cx, _cz, ry], idx) => {
+          const ch = await loadEnvModel('treasure_chest', 1.35, () => new THREE.Group(), ry);
+          swapLoadedModelIntoHolder(chestEntities[idx].holder, ch);
+          addObjectBoxCollider(chestEntities[idx].holder, 0.12);
+        })
+      ]);
+      if (worldDisposed) return;
+      await pauseBatch();
+      if (worldDisposed) return;
+
+      // Micro-batch 3: Outer Houses, Palms, Palace Domes & Proximity Lanterns
+      await Promise.all([
         ...housePlacements.map(async (hp) => {
           const m = await loadEnvModel('arabian_house', hp.h, createFallbackHouse, hp.ry);
           m.position.set(hp.x, getWorldGroundY(hp.x, hp.z) - 0.08, hp.z);
@@ -921,11 +1026,6 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
           scene.add(dome);
           addObjectBoxCollider(dome, 0.45);
         }),
-        ...chestSpots.map(async ([_cx, _cz, ry], idx) => {
-          const ch = await loadEnvModel('treasure_chest', 1.35, () => new THREE.Group(), ry);
-          swapLoadedModelIntoHolder(chestEntities[idx].holder, ch);
-          addObjectBoxCollider(chestEntities[idx].holder, 0.12);
-        }),
         ...lanternSpots.map(async ([lx, lz, ly], idx) => {
           const lan = await loadEnvModel('lantern', 0.9, () => new THREE.Group(), 0);
           lan.position.set(lx, ly, lz);
@@ -944,10 +1044,10 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     }
   })();
 
-  // --- 4. HERO CHARACTERS, CARPETS & 100% TRIPO3D LIVING TOWN NPCS ---
+  // --- 4. HERO CHARACTERS, CARPETS & LIVING TOWN NPCS ---
   aladdin.position.set(0, 0, 12);
   aladdin.rotation.y = Math.PI; // Spawn facing North (-Z) toward Fountain & Palace so chase cam looks from behind
-  aladdin.add(createContactShadow(0.62));
+  aladdin.add(markShadowKeep(createContactShadow(0.62)));
   scene.add(aladdin);
 
   // Player's Magic Carpet attached neatly under feet when flying
@@ -964,7 +1064,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   // Mysterious Uncle / Magician: starts in Bazaar (20, -5), teleports to Palace (0, -61) later
   magician.position.set(20, getWorldGroundY(20, -5), -5);
   magician.rotation.y = -Math.PI * 0.55;
-  magician.add(createContactShadow(0.66));
+  magician.add(markShadowKeep(createContactShadow(0.66)));
   scene.add(magician);
 
   // Genie: starts hidden; appears in Cave on lamp rub or at Rooftop (-49, 3.8, -15)
@@ -978,7 +1078,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   scene.add(benchModel);
   princess.position.set(2.1, 2.82, -72.5);
   princess.rotation.y = 0;
-  princess.add(createContactShadow(0.58));
+  princess.add(markShadowKeep(createContactShadow(0.58)));
   scene.add(princess);
 
   const princessCircle: CircleCollider = { x: princess.position.x, z: princess.position.z, radius: 0.52, maxY: 4.8 };
@@ -999,35 +1099,30 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   ringProp.visible = false;
   scene.add(ringProp);
 
-  // Named Story/Side-Quest Tripo3D NPCs (all cloned cleanly from Tripo GLBs)
-  const bardNpc = await loadModelOrFallback('npc_merchant', 1.74, () => npcMerchantTpl);
+  // Named Story/Side-Quest NPCs (stable holders upgraded seamlessly when Batch 1/2 finish)
   bardNpc.position.set(4.6, 0, 4.2);
   bardNpc.rotation.y = -Math.PI * 0.65;
-  bardNpc.add(createContactShadow(0.55));
+  bardNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(bardNpc);
 
-  const merchantNpc = npcMerchantTpl;
   merchantNpc.position.set(-9.2, 0, 8.5);
   merchantNpc.rotation.y = Math.PI * 0.45;
-  merchantNpc.add(createContactShadow(0.55));
+  merchantNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(merchantNpc);
 
-  const weaverNpc = npcElderTpl;
   weaverNpc.position.set(9.2, 0, 8.5);
   weaverNpc.rotation.y = -Math.PI * 0.45;
-  weaverNpc.add(createContactShadow(0.55));
+  weaverNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(weaverNpc);
 
-  const ferrymanNpc = await loadModelOrFallback('npc_elder', 1.75, () => npcElderTpl);
   ferrymanNpc.position.set(31, getWorldGroundY(31, 14.5), 14.5);
   ferrymanNpc.rotation.y = -Math.PI * 0.55;
-  ferrymanNpc.add(createContactShadow(0.55));
+  ferrymanNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(ferrymanNpc);
 
-  const astronomerNpc = npcAstroTpl;
   astronomerNpc.position.set(-43, getWorldGroundY(-43, -14.5), -14.5);
   astronomerNpc.rotation.y = Math.PI * 0.35;
-  astronomerNpc.add(createContactShadow(0.55));
+  astronomerNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(astronomerNpc);
 
   circles.push(
@@ -1038,22 +1133,16 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     { x: astronomerNpc.position.x, z: astronomerNpc.position.z, radius: 0.48, maxY: 5.5 }
   );
 
-  // 7 Rigged Tripo3D Patrolling Palace Guards & Strolling Bazaar Citizens
-  const guard1 = npcGuardTpl;
-  const guard2 = await loadModelOrFallback('npc_guard', 1.84, () => npcGuardTpl);
+  // 7 Patrolling Palace Guards & Strolling Bazaar Citizens
   for (const g of [guard1, guard2]) {
+    g.add(markShadowKeep(createContactShadow(0.55)));
     const spear = new THREE.Mesh(
       new THREE.CylinderGeometry(0.025, 0.025, 2.1, 6),
       new THREE.MeshStandardMaterial({ color: 0xe8bd58, metalness: 0.85, roughness: 0.25 })
     );
     spear.position.set(-0.34, 1.15, 0.12);
-    g.add(spear);
+    g.add(markShadowKeep(spear));
   }
-
-  const citizenHeights = [1.7, 1.66, 1.76, 1.68, 1.74];
-  const citizenClones = await Promise.all(
-    citizenHeights.map((ch) => loadModelOrFallback('npc_merchant', ch, () => npcMerchantTpl))
-  );
 
   const citizens: WanderingCitizen[] = [
     {
@@ -1116,7 +1205,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
   const citizenCircles: CircleCollider[] = [];
   for (const c of citizens) {
     c.group.position.copy(c.waypoints[0]);
-    c.group.add(createContactShadow(0.55));
+    if (!c.group.children.some((ch) => ch.userData.keepOnSwap)) {
+      c.group.add(markShadowKeep(createContactShadow(0.55)));
+    }
     scene.add(c.group);
     const cc: CircleCollider = { x: c.group.position.x, z: c.group.position.z, radius: 0.45, maxY: 3.5 };
     citizenCircles.push(cc);
@@ -1947,7 +2038,8 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
         sprinting: body.speed > 6.8 && !flying,
         stamina: body.stamina,
         mood: skyAtmo.getMood(),
-        timeLabel: skyAtmo.getTimeLabel()
+        timeLabel: skyAtmo.getTimeLabel(),
+        clockPhase: skyAtmo.getClockPhase()
       },
       {
         playerX: aladdin.position.x,
@@ -2073,7 +2165,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       onExportPostcard: () => {
         const link = document.createElement('a');
         link.download = `aladdin-cave-${route}-postcard-${Date.now()}.png`;
-        link.href = document.querySelector<HTMLCanvasElement>('#game-canvas')!.toDataURL('image/png');
+        link.href = ctx.ui.captureScreenshot
+          ? ctx.ui.captureScreenshot()
+          : document.querySelector<HTMLCanvasElement>('#game-canvas')!.toDataURL('image/png');
         link.click();
       }
     });
@@ -2656,7 +2750,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
           () => {
             const link = document.createElement('a');
             link.download = `aladdin-openworld-postcard-${Date.now()}.png`;
-            link.href = document.querySelector<HTMLCanvasElement>('#game-canvas')!.toDataURL('image/png');
+            link.href = ctx.ui.captureScreenshot
+              ? ctx.ui.captureScreenshot()
+              : document.querySelector<HTMLCanvasElement>('#game-canvas')!.toDataURL('image/png');
             link.click();
           },
           () => {
@@ -2848,16 +2944,36 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     getCollidersCount: () => ({ boxes: colliders.length, circles: circles.length })
   };
 
+  onProgress?.(92, '正在同步光影与任务指引');
   if (ctx.state.useSavedGame) {
     restoreFromSave();
   }
   syncPlayerEquipment();
   ctx.audio.startAmbient('warm');
   updateUI(0);
+  onProgress?.(98, '即将进入阿格拉巴');
 
   let uiRefreshAccum = 0;
   let moveHoldTimer = 0;
   let lastElapsed = 0;
+  let lightCullAccum = 0.25;
+  let npcAnimFrame = 0;
+  const camDesired = new THREE.Vector3();
+
+  function animateNpcWithLod(
+    group: THREE.Group,
+    opts: Parameters<typeof animateCharacter>[1],
+    slot: number
+  ): void {
+    const dx = group.position.x - aladdin.position.x;
+    const dz = group.position.z - aladdin.position.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < 28 * 28) {
+      animateCharacter(group, opts);
+    } else if (dSq < 58 * 58 && (npcAnimFrame + slot) % 3 === 0) {
+      animateCharacter(group, { ...opts, dt: (opts.dt ?? 0.016) * 3 });
+    }
+  }
   (window as unknown as { __aladdinTelemetry?: () => unknown }).__aladdinTelemetry = () => {
     const caveStep = getActiveCaveStepObjective();
     const quests = buildQuests();
@@ -2956,8 +3072,9 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
     },
     update: (dt: number, elapsed: number) => {
       lastElapsed = elapsed;
+      npcAnimFrame += 1;
       ctx.input.update(dt);
-      skyAtmo.update(dt, elapsed);
+      skyAtmo.update(dt, elapsed, aladdin.position);
 
       if (startVoiceTimer > 0) {
         startVoiceTimer -= dt;
@@ -2966,16 +3083,39 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
         }
       }
 
-      // Animate Lion Cave Wind Streamers & Updraft Rings
-      for (let i = 0; i < blueStreamers.length; i++) {
-        blueStreamers[i].rotation.y = Math.sin(elapsed * 5.2 + i * 0.9) * 0.25;
-        blueStreamers[i].rotation.x = Math.cos(elapsed * 4.4 + i) * 0.14;
+      // District PointLight visibility culling (~5Hz) to eliminate distant fragment light passes
+      lightCullAccum += dt;
+      if (lightCullAccum >= 0.2) {
+        lightCullAccum = 0;
+        const px = aladdin.position.x;
+        const pz = aladdin.position.z;
+        const inCaveBand = px > 52 && pz > -36 && pz < 4;
+        caveLight.visible = inCaveBand;
+        lampRimLight.visible = inCaveBand && lampCaveModel.visible;
+        muralLight.visible = inCaveBand && lightDoorOpen;
+        secretExitLight.visible = inCaveBand && lightDoorOpen;
+        eyeLight.visible = (px - 57) * (px - 57) + (pz + 16) * (pz + 16) < 42 * 42;
+        palaceTrueLampAura.visible = palaceTrueLampAura.intensity > 0.01 && pz < -38;
+        if (genieAuraLight) {
+          const gx = genie.position.x - px;
+          const gz = genie.position.z - pz;
+          genieAuraLight.visible = genie.visible && gx * gx + gz * gz < 42 * 42;
+        }
+        skyAtmo.updateLanternProximity(px, pz);
       }
-      windChimeProp.rotation.z = Math.sin(elapsed * 2.8) * 0.12;
-      if (updraftGroup.visible) {
-        updraftGroup.children.forEach((ring, idx) => {
-          ring.position.y = ((elapsed * 2.4 + idx * 1.4) % 5.6) + 0.8;
-        });
+
+      // Animate Lion Cave Wind Streamers & Updraft Rings only when player is near/inside Cave
+      if (aladdin.position.x > 48) {
+        for (let i = 0; i < blueStreamers.length; i++) {
+          blueStreamers[i].rotation.y = Math.sin(elapsed * 5.2 + i * 0.9) * 0.25;
+          blueStreamers[i].rotation.x = Math.cos(elapsed * 4.4 + i) * 0.14;
+        }
+        windChimeProp.rotation.z = Math.sin(elapsed * 2.8) * 0.12;
+        if (updraftGroup.visible) {
+          updraftGroup.children.forEach((ring, idx) => {
+            ring.position.y = ((elapsed * 2.4 + idx * 1.4) % 5.6) + 0.8;
+          });
+        }
       }
 
       // Update dynamic 24h orbital solar/lunar shadow light around Aladdin
@@ -3210,27 +3350,35 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
         }
       });
 
-      // Animate NPCs across the world with distinct gestures
-      animateCharacter(princess, {
-        state: sittingOnBench ? 'sit' : 'wave',
-        speed: 0,
-        elapsed,
-        dt
-      });
-      animateCharacter(magician, {
-        state: magicianAsleep ? 'sleep' : 'cast',
-        speed: 0,
-        elapsed,
-        dt
-      });
+      // Animate NPCs across the world with distance-based bone LOD throttling
+      animateNpcWithLod(
+        princess,
+        {
+          state: sittingOnBench ? 'sit' : 'wave',
+          speed: 0,
+          elapsed,
+          dt
+        },
+        0
+      );
+      animateNpcWithLod(
+        magician,
+        {
+          state: magicianAsleep ? 'sleep' : 'cast',
+          speed: 0,
+          elapsed,
+          dt
+        },
+        1
+      );
       if (genie.visible) {
-        animateCharacter(genie, { state: 'wave', speed: 0, elapsed, dt });
+        animateNpcWithLod(genie, { state: 'wave', speed: 0, elapsed, dt }, 2);
       }
-      animateCharacter(bardNpc, { state: 'wave', speed: 0, elapsed: elapsed + 1.1, dt });
-      animateCharacter(merchantNpc, { state: 'idle', speed: 0, elapsed: elapsed + 2.3, dt });
-      animateCharacter(weaverNpc, { state: 'idle', speed: 0, elapsed: elapsed + 3.7, dt });
-      animateCharacter(ferrymanNpc, { state: 'idle', speed: 0, elapsed: elapsed + 0.6, dt });
-      animateCharacter(astronomerNpc, { state: 'idle', speed: 0, elapsed: elapsed + 1.9, dt });
+      animateNpcWithLod(bardNpc, { state: 'wave', speed: 0, elapsed: elapsed + 1.1, dt }, 0);
+      animateNpcWithLod(merchantNpc, { state: 'idle', speed: 0, elapsed: elapsed + 2.3, dt }, 1);
+      animateNpcWithLod(weaverNpc, { state: 'idle', speed: 0, elapsed: elapsed + 3.7, dt }, 2);
+      animateNpcWithLod(ferrymanNpc, { state: 'idle', speed: 0, elapsed: elapsed + 0.6, dt }, 0);
+      animateNpcWithLod(astronomerNpc, { state: 'idle', speed: 0, elapsed: elapsed + 1.9, dt }, 1);
       if (rooftopCarpet.visible) animateMagicCarpet(rooftopCarpet, elapsed, 0.7);
       if (lampCaveModel.visible) lampCaveModel.rotation.y = elapsed * 0.7;
 
@@ -3246,7 +3394,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
         const c = citizens[i];
         if (c.pauseTimer > 0) {
           c.pauseTimer -= dt;
-          animateCharacter(c.group, { state: 'idle', speed: 0, elapsed, dt });
+          animateNpcWithLod(c.group, { state: 'idle', speed: 0, elapsed, dt }, i);
           continue;
         }
         const wp = c.waypoints[c.wpIdx];
@@ -3256,14 +3404,14 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
         if (dist < 0.7) {
           c.wpIdx = (c.wpIdx + 1) % c.waypoints.length;
           c.pauseTimer = 1.6;
-          animateCharacter(c.group, { state: 'idle', speed: 0, elapsed, dt });
+          animateNpcWithLod(c.group, { state: 'idle', speed: 0, elapsed, dt }, i);
         } else {
           const step = Math.min(dist, c.speed * dt);
           c.group.position.x += (dx / dist) * step;
           c.group.position.z += (dz / dist) * step;
           c.group.position.y = getWorldGroundY(c.group.position.x, c.group.position.z);
           c.group.rotation.y = Math.atan2(dx, dz);
-          animateCharacter(c.group, { state: 'walk', speed: c.speed, elapsed, dt });
+          animateNpcWithLod(c.group, { state: 'walk', speed: c.speed, elapsed, dt }, i);
         }
         citizenCircles[i].x = c.group.position.x;
         citizenCircles[i].z = c.group.position.z;
@@ -3397,7 +3545,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       const camX = aladdin.position.x + Math.sin(ctx.input.yaw) * horiz;
       const camZ = aladdin.position.z + Math.cos(ctx.input.yaw) * horiz;
       const camGround = getWorldGroundY(camX, camZ);
-      const camDesired = new THREE.Vector3(
+      camDesired.set(
         camX,
         Math.max(camGround + 0.75, aladdin.position.y + vert),
         camZ
@@ -3452,6 +3600,7 @@ export async function createOpenWorld(ctx: ChapterContext): Promise<OpenWorldCon
       }
     },
     dispose: () => {
+      worldDisposed = true;
       disposeSceneResources(scene);
     }
   };

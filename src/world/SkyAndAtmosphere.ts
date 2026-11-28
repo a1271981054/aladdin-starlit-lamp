@@ -238,6 +238,9 @@ export class SkyAndAtmosphere {
   // 24h continuous clock (1 full day = 180 seconds; starts at warm Golden Dusk 17:25)
   private worldHour = 17.4;
   private dayRateHoursPerSec = 24 / 180;
+  private hourAccum = 0;
+  private splashAccum = 0;
+  private moteAccum = 0;
 
   private curZenith = new THREE.Color();
   private curMid = new THREE.Color();
@@ -322,11 +325,23 @@ export class SkyAndAtmosphere {
           return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
         }
 
+        float fbm2(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+          for (int i = 0; i < 2; i++) {
+            v += a * noise(p);
+            p = rot * p * 2.04 + vec2(17.1, 31.4);
+            a *= 0.5;
+          }
+          return v;
+        }
+
         float fbm(vec2 p) {
           float v = 0.0;
           float a = 0.5;
           mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-          for (int i = 0; i < 5; i++) {
+          for (int i = 0; i < 3; i++) {
             v += a * noise(p);
             p = rot * p * 2.04 + vec2(17.1, 31.4);
             a *= 0.5;
@@ -349,10 +364,9 @@ export class SkyAndAtmosphere {
           if (dir.y > 0.015) {
             vec2 cuv = (dir.xz / (dir.y + 0.16)) * 1.15;
             vec2 drift = vec2(uTime * 0.012, uTime * 0.004);
-            float warp = fbm(cuv * 0.65 - drift * 0.6);
+            float warp = fbm2(cuv * 0.65 - drift * 0.6);
             float baseNoise = fbm(cuv * 1.15 + warp * 0.85 + drift);
-            float detail = fbm(cuv * 2.7 - drift * 1.4);
-            float cov = baseNoise * 0.78 + detail * 0.22;
+            float cov = baseNoise * 0.82 + warp * 0.18;
 
             float cloudAlpha = smoothstep(0.50, 0.78, cov) * uCloudDensity * smoothstep(0.02, 0.22, dir.y);
             // Sunlit silver-lining rim vs cloud belly shading
@@ -368,7 +382,7 @@ export class SkyAndAtmosphere {
     scene.add(new THREE.Mesh(skyGeo, skyMat));
 
     // Twinkling starfield
-    const starCount = 780;
+    const starCount = 480;
     const starPos = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
@@ -425,7 +439,7 @@ export class SkyAndAtmosphere {
       new THREE.Vector3(-42, 25, -18),
       new THREE.Vector3(0, 33, -62)
     ];
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 10; i++) {
       const root = new THREE.Group();
       const leftWing = new THREE.Mesh(wingGeo, birdMat);
       leftWing.scale.x = -1;
@@ -440,13 +454,13 @@ export class SkyAndAtmosphere {
         radiusX: 17 + (i % 5) * 6,
         radiusZ: 13 + (i % 4) * 5,
         speed: 0.22 + (i % 4) * 0.05,
-        phase: (i / 16) * Math.PI * 2,
+        phase: (i / 10) * Math.PI * 2,
         flapOffset: i * 1.37
       });
     }
 
     // Floating golden desert dust motes across bazaar & oasis
-    const moteCount = 320;
+    const moteCount = 180;
     const motePos = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
       motePos[i * 3] = (Math.random() - 0.5) * 160;
@@ -870,27 +884,37 @@ export class SkyAndAtmosphere {
     this.setWorldHour(this.worldHour + delta);
   }
 
+  getClockPhase(): 'day' | 'night' {
+    return this.worldHour >= 5.0 && this.worldHour < 18.8 ? 'day' : 'night';
+  }
+
   getTimeLabel(): string {
     const h = Math.floor(this.worldHour) % 24;
     const m = Math.floor((this.worldHour - Math.floor(this.worldHour)) * 60);
     const hh = String(h).padStart(2, '0');
     const mm = String(m).padStart(2, '0');
-    let icon = '🌙';
     let period = '星夜';
     if (this.worldHour >= 5.0 && this.worldHour < 7.5) {
-      icon = '☀️';
       period = '破晓';
     } else if (this.worldHour >= 7.5 && this.worldHour < 11.5) {
-      icon = '🌤️';
       period = '清晨';
     } else if (this.worldHour >= 11.5 && this.worldHour < 16.5) {
-      icon = '☀️';
       period = '正午';
     } else if (this.worldHour >= 16.5 && this.worldHour < 19.3) {
-      icon = '🌅';
       period = '黄昏';
     }
-    return `${icon} ${hh}:${mm} · ${period}`;
+    return `${hh}:${mm} · ${period}`;
+  }
+
+  updateLanternProximity(playerX: number, playerZ: number): void {
+    const isNightish = this.worldHour < 6.8 || this.worldHour >= 16.8;
+    const maxDistSq = 34 * 34;
+    for (const item of this.lanternLights) {
+      const p = item.light.position;
+      const dx = p.x - playerX;
+      const dz = p.z - playerZ;
+      item.light.visible = isNightish && dx * dx + dz * dz < maxDistSq;
+    }
   }
 
   getSkyLightDir(): THREE.Vector3 {
@@ -998,10 +1022,14 @@ export class SkyAndAtmosphere {
     pos.needsUpdate = true;
   }
 
-  update(dt: number, elapsed: number): void {
+  update(dt: number, elapsed: number, playerPos?: THREE.Vector3): void {
     this.worldHour = (this.worldHour + dt * this.dayRateHoursPerSec) % 24;
     this.skyUniforms.uTime.value = elapsed;
-    this.applyHourState(this.worldHour);
+    this.hourAccum += dt;
+    if (this.hourAccum >= 0.125) {
+      this.hourAccum = 0;
+      this.applyHourState(this.worldHour);
+    }
 
     this.stars.rotation.y = elapsed * 0.004;
 
@@ -1017,18 +1045,24 @@ export class SkyAndAtmosphere {
       su.uTime.value = elapsed;
       su.uSunColor.value.copy(this.curSunColor);
     }
-    for (const sys of this.fountainSplashes) {
-      const posAttr = sys.points.geometry.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < sys.phase.length; i++) {
-        sys.phase[i] = (sys.phase[i] + dt * 1.55) % 1.0;
-        const life = sys.phase[i];
-        const tSec = life * 0.68;
-        const px = sys.origin[i * 3] + sys.vel[i * 3] * tSec;
-        const py = sys.origin[i * 3 + 1] + sys.vel[i * 3 + 1] * tSec - 4.9 * tSec * tSec;
-        const pz = sys.origin[i * 3 + 2] + sys.vel[i * 3 + 2] * tSec;
-        posAttr.setXYZ(i, px, Math.max(sys.origin[i * 3 + 1] - 0.15, py), pz);
+    this.splashAccum += dt;
+    const nearFountain = !playerPos || playerPos.x * playerPos.x + playerPos.z * playerPos.z < 38 * 38;
+    if (nearFountain && this.splashAccum >= 0.033) {
+      const sdt = this.splashAccum;
+      this.splashAccum = 0;
+      for (const sys of this.fountainSplashes) {
+        const posAttr = sys.points.geometry.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < sys.phase.length; i++) {
+          sys.phase[i] = (sys.phase[i] + sdt * 1.55) % 1.0;
+          const life = sys.phase[i];
+          const tSec = life * 0.68;
+          const px = sys.origin[i * 3] + sys.vel[i * 3] * tSec;
+          const py = sys.origin[i * 3 + 1] + sys.vel[i * 3 + 1] * tSec - 4.9 * tSec * tSec;
+          const pz = sys.origin[i * 3 + 2] + sys.vel[i * 3 + 2] * tSec;
+          posAttr.setXYZ(i, px, Math.max(sys.origin[i * 3 + 1] - 0.15, py), pz);
+        }
+        posAttr.needsUpdate = true;
       }
-      posAttr.needsUpdate = true;
     }
 
     for (const w of this.windTargets) {
@@ -1051,14 +1085,19 @@ export class SkyAndAtmosphere {
       b.rightWing.rotation.z = flap;
     }
 
-    const motePos = this.ambientMotes.geometry.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < motePos.count; i++) {
-      let y = motePos.getY(i) + dt * 0.25;
-      const x = motePos.getX(i) + Math.sin(elapsed * 0.6 + i) * dt * 0.15;
-      if (y > 15) y = 0.6;
-      motePos.setXY(i, x, y);
+    this.moteAccum += dt;
+    if (this.moteAccum >= 0.05) {
+      const mdt = this.moteAccum;
+      this.moteAccum = 0;
+      const motePos = this.ambientMotes.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < motePos.count; i++) {
+        let y = motePos.getY(i) + mdt * 0.25;
+        const x = motePos.getX(i) + Math.sin(elapsed * 0.6 + i) * mdt * 0.15;
+        if (y > 15) y = 0.6;
+        motePos.setXY(i, x, y);
+      }
+      motePos.needsUpdate = true;
     }
-    motePos.needsUpdate = true;
 
     const dPos = this.stepDust.geometry.attributes.position as THREE.BufferAttribute;
     let dirty = false;

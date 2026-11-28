@@ -26,7 +26,7 @@ function setupTex(c: HTMLCanvasElement, rx: number, ry: number, srgb: boolean): 
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(rx, ry);
-  tex.anisotropy = 4;
+  tex.anisotropy = 2;
   if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
@@ -91,8 +91,8 @@ function clampByte(v: number): number {
 }
 
 export function createCobblestonePBR(rx = 5, ry = 12): PBRTextureSet {
-  return fromCache('cobble_512', () => {
-    const size = 512;
+  return fromCache('cobble_256', () => {
+    const size = 256;
     const [cCol, ctxCol] = makeCanvas(size, size);
     const [cBump, ctxBump] = makeCanvas(size, size);
     const [cRough, ctxRough] = makeCanvas(size, size);
@@ -115,8 +115,8 @@ export function createCobblestonePBR(rx = 5, ry = 12): PBRTextureSet {
         const col = Math.floor(colF);
         const cu = colF - col;
 
-        const n = fbmTileable(u, v, 8, 17, 4);
-        const micro = fbmTileable(u, v, 24, 51, 3);
+        const n = fbmTileable(u, v, 8, 17, 3);
+        const micro = fbmTileable(u, v, 24, 51, 2);
         const wobble = (n - 0.5) * 0.055;
         const edgeX = Math.min(cu, 1 - cu) + wobble;
         const edgeY = Math.min(rv, 1 - rv) + wobble;
@@ -163,8 +163,8 @@ export function createCobblestonePBR(rx = 5, ry = 12): PBRTextureSet {
 }
 
 export function createSandstoneWallPBR(rx = 3, ry = 2): PBRTextureSet {
-  return fromCache('sandstone_512', () => {
-    const size = 512;
+  return fromCache('sandstone_256', () => {
+    const size = 256;
     const [cCol, ctxCol] = makeCanvas(size, size);
     const [cBump, ctxBump] = makeCanvas(size, size);
     const [cRough, ctxRough] = makeCanvas(size, size);
@@ -178,8 +178,8 @@ export function createSandstoneWallPBR(rx = 3, ry = 2): PBRTextureSet {
       const groundAO = 0.8 + 0.2 * Math.min(1, v * 3.5);
       for (let px = 0; px < size; px++) {
         const u = px / size;
-        const broad = fbmTileable(u, v, 4, 23, 4);
-        const fine = fbmTileable(u, v, 20, 77, 3);
+        const broad = fbmTileable(u, v, 4, 23, 3);
+        const fine = fbmTileable(u, v, 20, 77, 2);
         const course = Math.sin(v * Math.PI * 16 + broad * 1.4) * 0.5 + 0.5;
         const mix = broad * 0.58 + fine * 0.3 + course * 0.12;
 
@@ -207,8 +207,8 @@ export function createSandstoneWallPBR(rx = 3, ry = 2): PBRTextureSet {
 }
 
 export function createDesertSandPBR(rx = 16, ry = 16): PBRTextureSet {
-  return fromCache('desert_sand_512', () => {
-    const size = 512;
+  return fromCache('desert_sand_256', () => {
+    const size = 256;
     const [cCol, ctxCol] = makeCanvas(size, size);
     const [cBump, ctxBump] = makeCanvas(size, size);
     const [cRough, ctxRough] = makeCanvas(size, size);
@@ -220,7 +220,7 @@ export function createDesertSandPBR(rx = 16, ry = 16): PBRTextureSet {
       const v = py / size;
       for (let px = 0; px < size; px++) {
         const u = px / size;
-        const warp = fbmTileable(u, v, 4, 19, 3);
+        const warp = fbmTileable(u, v, 4, 19, 2);
         const grain = fbmTileable(u, v, 32, 91, 2);
         const ripple = Math.sin((u * 12 + v * 4 + warp * 1.8) * Math.PI * 2) * 0.5 + 0.5;
         const val = ripple * 0.52 + warp * 0.34 + grain * 0.14;
@@ -249,8 +249,8 @@ export function createDesertSandPBR(rx = 16, ry = 16): PBRTextureSet {
 }
 
 export function createCaveStonePBR(rx = 4, ry = 4): PBRTextureSet {
-  return fromCache('cavestone_512', () => {
-    const size = 512;
+  return fromCache('cavestone_256', () => {
+    const size = 256;
     const [cCol, ctxCol] = makeCanvas(size, size);
     const [cBump, ctxBump] = makeCanvas(size, size);
     const [cRough, ctxRough] = makeCanvas(size, size);
@@ -262,8 +262,8 @@ export function createCaveStonePBR(rx = 4, ry = 4): PBRTextureSet {
       const v = py / size;
       for (let px = 0; px < size; px++) {
         const u = px / size;
-        const n1 = fbmTileable(u, v, 6, 101, 4);
-        const strata = fbmTileable(u, v * 2.0, 8, 211, 3);
+        const n1 = fbmTileable(u, v, 6, 101, 3);
+        const strata = fbmTileable(u, v * 2.0, 8, 211, 2);
         const ridge = 1 - Math.abs(n1 * 2 - 1);
         const val = ridge * 0.55 + strata * 0.45;
 
@@ -291,8 +291,8 @@ export function createCaveStonePBR(rx = 4, ry = 4): PBRTextureSet {
 }
 
 export function createCarvedStonePBR(rx = 2, ry = 2): PBRTextureSet {
-  return fromCache('carved_512', () => {
-    const size = 512;
+  return fromCache('carved_256', () => {
+    const size = 256;
     const [cCol, ctxCol] = makeCanvas(size, size);
     const [cBump, ctxBump] = makeCanvas(size, size);
     const [cRough, ctxRough] = makeCanvas(size, size);
@@ -304,7 +304,7 @@ export function createCarvedStonePBR(rx = 2, ry = 2): PBRTextureSet {
       const v = py / size;
       for (let px = 0; px < size; px++) {
         const u = px / size;
-        const n = fbmTileable(u, v, 8, 307, 4);
+        const n = fbmTileable(u, v, 8, 307, 3);
         const gx = Math.abs((u * 4) % 1 - 0.5);
         const gy = Math.abs((v * 4) % 1 - 0.5);
         const groove = gx > 0.44 || gy > 0.44 ? 0.55 : 1.0;
@@ -333,8 +333,8 @@ export function createCarvedStonePBR(rx = 2, ry = 2): PBRTextureSet {
 }
 
 export function createGoldTreasurePBR(rx = 3, ry = 3): PBRTextureSet {
-  return fromCache('gold_512', () => {
-    const size = 512;
+  return fromCache('gold_256', () => {
+    const size = 256;
     const [cCol, ctxCol] = makeCanvas(size, size);
     const [cBump, ctxBump] = makeCanvas(size, size);
     const [cRough, ctxRough] = makeCanvas(size, size);
@@ -346,10 +346,10 @@ export function createGoldTreasurePBR(rx = 3, ry = 3): PBRTextureSet {
     ctxRough.fillStyle = '#909090';
     ctxRough.fillRect(0, 0, size, size);
 
-    for (let i = 0; i < 900; i++) {
+    for (let i = 0; i < 420; i++) {
       const x = hash2(i, 1, 997, 13) * size;
       const y = hash2(i, 2, 997, 29) * size;
-      const r = 7 + hash2(i, 3, 997, 43) * 8;
+      const r = 4 + hash2(i, 3, 997, 43) * 4.5;
       const shade = hash2(i, 4, 997, 61);
       const col = shade > 0.65 ? '#ffe785' : shade > 0.3 ? '#eeb338' : '#c98218';
       const bCol = shade > 0.5 ? '#ececec' : '#b8b8b8';
@@ -388,8 +388,8 @@ export function createGoldTreasurePBR(rx = 3, ry = 3): PBRTextureSet {
 }
 
 export function createMarbleTilePBR(rx = 4, ry = 5): PBRTextureSet {
-  return fromCache('marble_512', () => {
-    const size = 512;
+  return fromCache('marble_256', () => {
+    const size = 256;
     const [cCol, ctxCol] = makeCanvas(size, size);
     const [cBump, ctxBump] = makeCanvas(size, size);
     const [cRough, ctxRough] = makeCanvas(size, size);
@@ -405,7 +405,7 @@ export function createMarbleTilePBR(rx = 4, ry = 5): PBRTextureSet {
         const tv = (v * 2) % 1;
         const seam = Math.min(tu, 1 - tu, tv, 1 - tv) < 0.022;
 
-        const turb = fbmTileable(u, v, 4, 59, 4);
+        const turb = fbmTileable(u, v, 4, 59, 3);
         const vein = Math.pow(Math.abs(Math.sin((u * 3.1 + v * 1.9 + turb * 2.4) * Math.PI)), 0.25);
 
         let r: number, g: number, b: number, bump: number, rough: number;
@@ -444,8 +444,8 @@ export function createMarbleTilePBR(rx = 4, ry = 5): PBRTextureSet {
 }
 
 export function createCarvedWoodPBR(rx = 2, ry = 2): PBRTextureSet {
-  return fromCache('wood_512', () => {
-    const size = 512;
+  return fromCache('wood_256', () => {
+    const size = 256;
     const [cCol, ctxCol] = makeCanvas(size, size);
     const [cBump, ctxBump] = makeCanvas(size, size);
     const [cRough, ctxRough] = makeCanvas(size, size);
@@ -457,7 +457,7 @@ export function createCarvedWoodPBR(rx = 2, ry = 2): PBRTextureSet {
       const v = py / size;
       for (let px = 0; px < size; px++) {
         const u = px / size;
-        const n = fbmTileable(u, v * 0.25, 6, 83, 4);
+        const n = fbmTileable(u, v * 0.25, 6, 83, 3);
         const ring = Math.sin((u * 14 + n * 4) * Math.PI) * 0.5 + 0.5;
         const val = ring * 0.65 + n * 0.35;
 
@@ -488,8 +488,8 @@ export function createCarvedWoodPBR(rx = 2, ry = 2): PBRTextureSet {
  * Rich royal silk-velvet cape weave with embroidered golden Arabesque border trim.
  */
 export function createVelvetCapePBR(): PBRTextureSet {
-  return fromCache('velvet_cape_512', () => {
-    const size = 512;
+  return fromCache('velvet_cape_256', () => {
+    const size = 256;
     const [cCol, ctxCol] = makeCanvas(size, size);
     const [cBump, ctxBump] = makeCanvas(size, size);
     const [cRough, ctxRough] = makeCanvas(size, size);
@@ -501,7 +501,7 @@ export function createVelvetCapePBR(): PBRTextureSet {
       const v = py / size; // 0 = top shoulder, 1 = bottom hem
       for (let px = 0; px < size; px++) {
         const u = px / size;
-        const weave = ((px + py) % 2 === 0 ? 0.08 : -0.04) + fbmTileable(u, v, 16, 131, 3) * 0.2;
+        const weave = ((px + py) % 2 === 0 ? 0.08 : -0.04) + fbmTileable(u, v, 16, 131, 2) * 0.2;
         const sideDist = Math.min(u, 1 - u);
         const hemDist = 1 - v;
         const isOuterTrim = sideDist < 0.055 || hemDist < 0.065;

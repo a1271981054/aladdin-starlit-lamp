@@ -41,6 +41,7 @@ export class WorldMapRenderer {
   private fullCtx: CanvasRenderingContext2D;
   private mapImg: HTMLImageElement;
   private mapReady = false;
+  private lastMiniKey = '';
 
   constructor(miniCanvas: HTMLCanvasElement, fullCanvas: HTMLCanvasElement) {
     this.miniCanvas = miniCanvas;
@@ -74,6 +75,13 @@ export class WorldMapRenderer {
   }
 
   renderMinimap(state: MinimapState): void {
+    const collectedMask = state.shards.reduce((acc, s, i) => (s.collected ? acc | (1 << i) : acc), 0);
+    const qKey = `${state.playerX.toFixed(1)},${state.playerZ.toFixed(1)},${Math.round(state.playerYaw * 80)},${Math.round(
+      state.cameraYaw * 80
+    )},${state.objectiveX ?? ''},${state.objectiveZ ?? ''},${collectedMask},${this.mapReady ? 1 : 0}`;
+    if (qKey === this.lastMiniKey) return;
+    this.lastMiniKey = qKey;
+
     const size = this.miniCanvas.width;
     const half = size * 0.5;
     const ctx = this.miniCtx;
