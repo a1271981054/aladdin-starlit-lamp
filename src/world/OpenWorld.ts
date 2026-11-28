@@ -127,10 +127,50 @@ export function getWorldGroundY(x: number, z: number): number {
 }
 
 export const WORLD_PINS: WorldPin[] = [
-  { id: 'bazaar', label: '集市喷泉', sublabel: 'Bazaar Plaza', x: 0, z: 8, y: 0, color: '#f4b942' },
-  { id: 'cave', label: '奇迹狮窟', sublabel: 'Tiger Cave', x: 54, z: -16, y: 0.1, color: '#39d1b4' },
-  { id: 'terrace', label: '月光露台', sublabel: 'Genie Terrace', x: -46, z: -4, y: 3.3, color: '#6ea8ff' },
-  { id: 'palace', label: '白玉王宫', sublabel: 'Marble Palace', x: 0, z: -56, y: 2.9, color: '#f78fb3' }
+  {
+    id: 'bazaar',
+    label: '集市喷泉',
+    sublabel: '繁华中心 · 香料集市',
+    tag: '城邦中心',
+    image: './scenes/scene_ch1_dusk_bazaar.jpg',
+    x: 0,
+    z: 8,
+    y: 0,
+    color: '#f4b942'
+  },
+  {
+    id: 'cave',
+    label: '奇迹狮窟',
+    sublabel: '东方秘境 · 神灯双线',
+    tag: '双线试炼',
+    image: './scenes/scene_ch2_treasure_cave.jpg',
+    x: 54,
+    z: -16,
+    y: 0.1,
+    color: '#39d1b4'
+  },
+  {
+    id: 'terrace',
+    label: '月光露台',
+    sublabel: '西城高台 · 灯神圣坛',
+    tag: '星夜高台',
+    image: './scenes/scene_ch3_rooftop_genie.jpg',
+    x: -46,
+    z: -4,
+    y: 3.3,
+    color: '#6ea8ff'
+  },
+  {
+    id: 'palace',
+    label: '白玉王宫',
+    sublabel: '北境宫殿 · 破晓云海',
+    tag: '王室圣殿',
+    image: './scenes/scene_ch4a_sunset_palace.jpg',
+    x: 0,
+    z: -56,
+    y: 2.9,
+    color: '#f78fb3'
+  }
 ];
 
 function createFallbackFountain(): THREE.Group {

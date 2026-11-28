@@ -329,21 +329,53 @@
         </div>
       </div>
 
-      <!-- 5. World Map & Fast Travel Modal -->
-      <div id="map-modal" class="modal-overlay hidden">
-        <div class="modal-card map-modal-card">
-          <div class="map-modal-header">
-            <div>
-              <p class="modal-eyebrow">✦ 阿格拉巴 240m × 240m 无缝全境</p>
-              <h2 class="modal-title">世界地图与快速传送</h2>
+      <!-- 5. World Map & Fast Travel Modal (Arabian Royal Atlas) -->
+      <div id="map-modal" class="modal-overlay atlas-overlay hidden">
+        <div class="atlas-shell" role="dialog" aria-modal="true" aria-label="阿格拉巴星海舆图">
+          <div class="atlas-header">
+            <div class="atlas-brand">
+              <img class="atlas-emblem" src="./ui/btn_map.png" alt="舆图" />
+              <div class="atlas-title-group">
+                <h2 class="atlas-title">阿格拉巴星海舆图</h2>
+                <span class="atlas-subtitle">240m 无缝城邦 · 点击地标即可瞬移</span>
+              </div>
             </div>
-            <button id="btn-close-map" class="hud-ornate-pill" type="button">✕ 关闭</button>
+            <div class="atlas-header-right">
+              <div class="atlas-stats">
+                <span class="atlas-stat-pill">
+                  <img src="./ui/icon_star.png" alt="" />
+                  <b id="map-stat-shards">0/12</b>
+                  <span class="atlas-stat-lbl">星辉</span>
+                </span>
+                <span class="atlas-stat-pill atlas-zone-pill">
+                  <i class="atlas-zone-dot"></i>
+                  <b id="map-stat-zone">集市喷泉</b>
+                </span>
+              </div>
+              <button id="btn-close-map" class="atlas-close-btn" type="button" aria-label="关闭地图">
+                <span class="atlas-close-x">✕</span>
+                <span class="atlas-close-txt">关闭</span>
+              </button>
+            </div>
           </div>
-          <div class="map-modal-body">
-            <div class="fullmap-wrap">
-              <canvas id="fullmap-canvas" width="960" height="540"></canvas>
+          <div class="atlas-stage">
+            <div class="atlas-map-pane">
+              <div class="fullmap-wrap">
+                <canvas id="fullmap-canvas" width="960" height="540"></canvas>
+                <div class="atlas-legend" aria-hidden="true">
+                  <span><i class="lg-player"></i>当前位置</span>
+                  <span><i class="lg-quest"></i>当前目标</span>
+                  <span><i class="lg-shard"></i>星辉碎片</span>
+                </div>
+              </div>
             </div>
-            <div class="fast-travel-list" id="fast-travel-list"></div>
+            <aside class="atlas-sidebar">
+              <div class="atlas-sidebar-head">
+                <span>✦ 地标快速传送</span>
+                <span class="atlas-sidebar-hint">轻触直达</span>
+              </div>
+              <div class="fast-travel-list" id="fast-travel-list"></div>
+            </aside>
           </div>
         </div>
       </div>

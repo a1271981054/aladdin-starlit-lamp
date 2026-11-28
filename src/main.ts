@@ -114,6 +114,8 @@ const qbList = document.getElementById('qb-list')!;
 const mapModal = document.getElementById('map-modal')!;
 const btnCloseMap = document.getElementById('btn-close-map')!;
 const fastTravelList = document.getElementById('fast-travel-list')!;
+const mapStatShards = document.getElementById('map-stat-shards')!;
+const mapStatZone = document.getElementById('map-stat-zone')!;
 const miniCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
 const fullCanvas = document.getElementById('fullmap-canvas') as HTMLCanvasElement;
 const mapRenderer = new WorldMapRenderer(miniCanvas, fullCanvas);
@@ -151,6 +153,7 @@ let activeQbTab: 'main' | 'side' = 'main';
 let loadToken = 0;
 let lastClockPhase: 'day' | 'night' = 'day';
 let portraitPromptDismissed = false;
+let hoveredMapPinId: string | null = null;
 
 function captureCanvasDataUrl(): string {
   if (activeWorld) {
@@ -326,7 +329,8 @@ const ui: GameUI = {
     lastMapState = mapState;
     mapRenderer.renderMinimap(mapState);
     if (!mapModal.classList.contains('hidden')) {
-      mapRenderer.renderFullMap(mapState);
+      mapRenderer.renderFullMap(mapState, hoveredMapPinId);
+      updateWorldMapMeta();
     }
   },
   captureScreenshot: captureCanvasDataUrl,
@@ -349,15 +353,83 @@ function setProgress(pct: number, stageText = '正在构建阿格拉巴全境'):
   loadingPercent.textContent = `${stageText} · ${v}%`;
 }
 
+function setMapHoverPin(pinId: string | null): void {
+  if (hoveredMapPinId === pinId) return;
+  hoveredMapPinId = pinId;
+  for (const card of fastTravelList.querySelectorAll<HTMLButtonElement>('.ft-btn')) {
+    card.classList.toggle('is-hovered', card.dataset.pinId === pinId);
+  }
+  if (lastMapState && !mapModal.classList.contains('hidden')) {
+    mapRenderer.renderFullMap(lastMapState, hoveredMapPinId);
+  }
+}
+
+function updateWorldMapMeta(): void {
+  if (!lastMapState) return;
+  const collected = lastMapState.shards.filter((s) => s.collected).length;
+  const total = lastMapState.shards.length || 12;
+  mapStatShards.textContent = `${collected}/${total}`;
+
+  let nearestId = WORLD_PINS[0]?.id ?? '';
+  let nearestLabel = WORLD_PINS[0]?.label ?? '集市喷泉';
+  let nearestDist = Infinity;
+
+  for (const pin of WORLD_PINS) {
+    const d = Math.round(Math.hypot(lastMapState.playerX - pin.x, lastMapState.playerZ - pin.z));
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearestId = pin.id;
+      nearestLabel = pin.label;
+    }
+    const distEl = fastTravelList.querySelector<HTMLElement>(`[data-pin-dist="${pin.id}"]`);
+    if (distEl) {
+      distEl.textContent = d < 24 ? '当前所在' : `距 ${d}m`;
+    }
+  }
+
+  mapStatZone.textContent = nearestLabel;
+  for (const card of fastTravelList.querySelectorAll<HTMLButtonElement>('.ft-btn')) {
+    card.classList.toggle('is-here', card.dataset.pinId === nearestId && nearestDist < 28);
+  }
+}
+
+function closeWorldMap(): void {
+  hoveredMapPinId = null;
+  for (const card of fastTravelList.querySelectorAll<HTMLButtonElement>('.ft-btn')) {
+    card.classList.remove('is-hovered');
+  }
+  mapModal.classList.add('hidden');
+}
+
 function populateFastTravelList(): void {
   fastTravelList.innerHTML = '';
   for (const pin of WORLD_PINS) {
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = 'ft-btn';
-    btn.innerHTML = `<strong>✦ ${pin.label}</strong><span>${pin.sublabel} · 点击立即传送</span>`;
+    btn.dataset.pinId = pin.id;
+    btn.style.setProperty('--pin-color', pin.color);
+    btn.innerHTML = `
+      <img class="ft-bg" src="${pin.image}" alt="${pin.label}" loading="eager" />
+      <span class="ft-scrim" aria-hidden="true"></span>
+      <span class="ft-content">
+        <span class="ft-row-top">
+          <strong class="ft-name"><i class="ft-gem"></i>${pin.label}</strong>
+          <span class="ft-dist" data-pin-dist="${pin.id}">距 --m</span>
+        </span>
+        <span class="ft-row-bot">
+          <span class="ft-sub">${pin.sublabel}</span>
+          <span class="ft-go">瞬移 ▸</span>
+        </span>
+      </span>
+    `;
+    btn.addEventListener('pointerenter', () => setMapHoverPin(pin.id));
+    btn.addEventListener('pointerleave', () => {
+      if (hoveredMapPinId === pin.id) setMapHoverPin(null);
+    });
     btn.onclick = () => {
       activeWorld?.fastTravelTo(pin.id);
-      mapModal.classList.add('hidden');
+      closeWorldMap();
     };
     fastTravelList.appendChild(btn);
   }
@@ -562,21 +634,42 @@ tabQbSide.addEventListener('click', () => {
 btnSave.addEventListener('click', () => activeWorld?.saveNow());
 
 function openWorldMap(): void {
-  if (lastMapState) mapRenderer.renderFullMap(lastMapState);
+  hoveredMapPinId = null;
+  updateWorldMapMeta();
+  if (lastMapState) mapRenderer.renderFullMap(lastMapState, null);
   mapModal.classList.remove('hidden');
 }
-minimapWrap.addEventListener('click', openWorldMap);
-btnMap.addEventListener('click', openWorldMap);
-btnCloseMap.addEventListener('click', () => mapModal.classList.add('hidden'));
 
-fullCanvas.addEventListener('click', (e) => {
+function getFullMapCanvasUV(e: PointerEvent | MouseEvent): [number, number] {
   const rect = fullCanvas.getBoundingClientRect();
   const u = input.forceLandscapeRotated ? (e.clientY - rect.top) / rect.height : (e.clientX - rect.left) / rect.width;
   const v = input.forceLandscapeRotated ? (rect.right - e.clientX) / rect.width : (e.clientY - rect.top) / rect.height;
+  return [u, v];
+}
+
+minimapWrap.addEventListener('click', openWorldMap);
+btnMap.addEventListener('click', openWorldMap);
+btnCloseMap.addEventListener('click', closeWorldMap);
+mapModal.addEventListener('click', (e) => {
+  if (e.target === mapModal) closeWorldMap();
+});
+
+fullCanvas.addEventListener('pointermove', (e) => {
+  const [u, v] = getFullMapCanvasUV(e);
+  const pin = mapRenderer.hitTestFullMapPin(u, v, WORLD_PINS);
+  fullCanvas.style.cursor = pin ? 'pointer' : 'default';
+  setMapHoverPin(pin ? pin.id : null);
+});
+fullCanvas.addEventListener('pointerleave', () => {
+  fullCanvas.style.cursor = 'default';
+  setMapHoverPin(null);
+});
+fullCanvas.addEventListener('click', (e) => {
+  const [u, v] = getFullMapCanvasUV(e);
   const pin = mapRenderer.hitTestFullMapPin(u, v, WORLD_PINS);
   if (pin) {
     activeWorld?.fastTravelTo(pin.id);
-    mapModal.classList.add('hidden');
+    closeWorldMap();
   }
 });
 
@@ -841,6 +934,24 @@ btnPortraitGoLandscape.addEventListener('click', () => void enterFullscreenLands
 
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
+  if (e.code === 'Escape') {
+    if (!mapModal.classList.contains('hidden')) {
+      closeWorldMap();
+      return;
+    }
+    if (!questBoardModal.classList.contains('hidden')) {
+      questBoardModal.classList.add('hidden');
+      return;
+    }
+  }
+  if (e.code === 'KeyM' && !hud.classList.contains('hidden') && titleScreen.classList.contains('hidden')) {
+    if (!mapModal.classList.contains('hidden')) {
+      closeWorldMap();
+    } else if (questBoardModal.classList.contains('hidden')) {
+      openWorldMap();
+    }
+    return;
+  }
   if (e.code === 'KeyF' && !hud.classList.contains('hidden')) {
     void toggleFullscreen();
   } else if (e.code === 'KeyH' && !hud.classList.contains('hidden')) {
@@ -856,7 +967,7 @@ btnHome.addEventListener('click', () => {
   audio.stopAmbient();
   audio.stopVoice();
   hud.classList.add('hidden');
-  mapModal.classList.add('hidden');
+  closeWorldMap();
   questBoardModal.classList.add('hidden');
   cavePostcardModal.classList.add('hidden');
   titleScreen.classList.remove('hidden');
