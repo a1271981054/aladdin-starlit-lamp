@@ -1,3 +1,5 @@
+import type { CombatAttack } from './combatSkills';
+
 export type SpeedMode = 'idle' | 'walk' | 'jog' | 'sprint';
 
 export class InputController {
@@ -29,7 +31,7 @@ export class InputController {
   public rubActive = false;
   public descendHeld = false;
   public ascendHeld = false;
-  private attackQueued = false;
+  private attackQueued: CombatAttack | null = null;
   private switchCombatModeQueued: number | 'next' | null = null;
   private worldInputLocked = false;
 
@@ -61,8 +63,10 @@ export class InputController {
         this.descendHeld = true;
       }
       if ((code === 'KeyJ' || code === 'KeyX') && !e.repeat) {
-        this.attackQueued = true;
+        this.queueAttack();
       }
+      if (code === 'KeyU' && !e.repeat) this.queueAttack('quick');
+      if (code === 'KeyI' && !e.repeat) this.queueAttack('heavy');
       if ((code === 'KeyK' || code === 'Tab') && !e.repeat) {
         if (code === 'Tab') e.preventDefault();
         this.switchCombatModeQueued = 'next';
@@ -198,7 +202,7 @@ export class InputController {
     this.keys.clear();
     this.interactQueued = false;
     this.jumpQueued = false;
-    this.attackQueued = false;
+    this.attackQueued = null;
     this.switchCombatModeQueued = null;
     this.tapQueued = null;
     this.descendHeld = false;
@@ -293,18 +297,15 @@ export class InputController {
     this.jumpQueued = true;
   }
 
-  public queueAttack(): void {
+  public queueAttack(attack: CombatAttack = 'normal'): void {
     if (this.worldInputLocked) return;
-    this.attackQueued = true;
+    this.attackQueued = attack;
   }
 
-  public consumeAttack(): boolean {
-    if (this.worldInputLocked || !this.attackQueued) {
-      this.attackQueued = false;
-      return false;
-    }
-    this.attackQueued = false;
-    return true;
+  public consumeAttack(): CombatAttack | null {
+    const attack = this.worldInputLocked ? null : this.attackQueued;
+    this.attackQueued = null;
+    return attack;
   }
 
   public queueSwitchCombatMode(mode: number | 'next' = 'next'): void {

@@ -1,6 +1,9 @@
+import type { NpcMotion } from './npcMotion';
+import type { CombatAttack } from './combatSkills';
 import * as THREE from 'three';
 import type { RigData } from './modelLoader';
 import { animateClothCape } from './cape';
+import type { AladdinMotion } from './aladdinMotion';
 
 export type AnimState =
   | 'idle'
@@ -32,6 +35,7 @@ export type AnimState =
 export interface AnimateOptions {
   state?: AnimState;
   speed?: number;
+  stopping?: boolean;
   vy?: number;
   turnRate?: number;
   turnInputDelta?: number;
@@ -40,6 +44,7 @@ export interface AnimateOptions {
   landTimer?: number;
   landImpact?: number;
   attackProgress?: number;
+  attackKind?: CombatAttack;
   elapsed: number;
   dt?: number;
   sitting?: boolean;
@@ -311,6 +316,16 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
     mem.gaitBlend = lerp(mem.gaitBlend, 0, Math.min(1, dt * 6));
   }
   mem.lastState = state;
+
+  const npcMotion = group.userData.npcMotion as NpcMotion | undefined;
+  if (npcMotion?.play(group, state, dt, opts)) return;
+
+  const heroMotion = group.userData.heroMotion as AladdinMotion | undefined;
+  if (heroMotion?.play(state, speed, dt, opts)) {
+    const cape = group.userData.clothCape as THREE.Group | undefined;
+    if (cape) animateClothCape(cape, group, speed, elapsed, flying, vy, turnRate);
+    return;
+  }
 
   // Automatic drop-in Auto-Rig Pro / Blender .glb embedded AnimationClip playback via THREE.AnimationMixer
   const mixer = group.userData.mixer as THREE.AnimationMixer | undefined;
@@ -1132,14 +1147,24 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
       }
     } else if (state === 'attack_magic') {
       const p = THREE.MathUtils.clamp(opts.attackProgress ?? 0.5, 0, 1);
+      const heavy = opts.attackKind === 'heavy';
+      const twoHands = heavy || opts.attackKind === 'quick' || opts.attackKind === undefined;
+      const charge = heavy ? Math.sin(Math.PI * THREE.MathUtils.clamp(p / 0.52, 0, 1)) : 0;
       const pulse = Math.sin(p * Math.PI);
-      inner.position.y = baseY + pulse * 0.12;
-      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: -0.14 * pulse }], Math.min(1, blend * 1.4));
-      setBonePose(group, rig, 'L_Upperarm', [{ axis: [0, 0, 1], angle: -0.45 }, { axis: [1, 0, 0], angle: -1.35 * pulse - 0.3 }], Math.min(1, blend * 1.4));
-      setBonePose(group, rig, 'R_Upperarm', [{ axis: [0, 0, 1], angle: 0.45 }, { axis: [1, 0, 0], angle: -1.35 * pulse - 0.3 }], Math.min(1, blend * 1.4));
-      setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -0.25 }], blend);
-      setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.25 }], blend);
-      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.16 * pulse }], blend);
+      const armBlend = Math.min(1, blend * 1.45);
+      inner.position.y = baseY - 0.035 * charge;
+      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: 0.16 * pulse - 0.24 * charge }], armBlend);
+      setBonePose(group, rig, 'R_Upperarm', [
+        { axis: [0, 0, 1], angle: 0.35 + 0.44 * charge },
+        { axis: [1, 0, 0], angle: -1.38 * pulse - 0.22 }
+      ], armBlend);
+      setBonePose(group, rig, 'L_Upperarm', [
+        { axis: [0, 0, 1], angle: -0.30 - 0.55 * charge },
+        { axis: [1, 0, 0], angle: twoHands ? -1.27 * pulse - 0.21 : -0.20 }
+      ], armBlend);
+      setBonePose(group, rig, 'L_Forearm', [{ axis: [1, 0, 0], angle: -0.2 - 0.35 * charge }], blend);
+      setBonePose(group, rig, 'R_Forearm', [{ axis: [1, 0, 0], angle: -0.17 - 0.50 * charge }], blend);
+      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.12 * pulse }], blend);
     } else if (state === 'hurt') {
       inner.position.y = baseY - 0.08;
       setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: -0.34 }], Math.min(1, blend * 1.5));

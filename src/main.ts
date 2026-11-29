@@ -1,3 +1,6 @@
+import { COMBAT_SKILLS, COMBAT_SKILL_SLOTS } from './core/combatSkills';
+import { QuestBoard } from './core/questBoard';
+import { dialoguePortrait } from './core/dialoguePortraits';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ProceduralAudio } from './core/audio';
@@ -8,9 +11,12 @@ import {
   type CavePostcardOptions,
   type ChapterContext,
   type ChapterId,
+  type FateTreeOptions,
   type GameUI,
   type InventoryState,
   type OpenWorldController,
+  type PostcardGalleryOptions,
+  type SundialModalOptions,
   type WishCardOption
 } from './core/types';
 import { WorldMapRenderer, type MinimapState } from './world/Minimap';
@@ -60,13 +66,16 @@ const hudChapter = document.getElementById('hud-chapter')!;
 const hudQuest = document.getElementById('hud-quest')!;
 const hudSubhint = document.getElementById('hud-subhint')!;
 const btnClock = document.getElementById('btn-clock')!;
-const clockIcon = document.getElementById('clock-icon') as HTMLImageElement;
+const clockIcon = document.getElementById('clock-icon')!;
 const clockLabel = document.getElementById('clock-label')!;
+const hudTools = document.getElementById('hud-tools') as HTMLDetailsElement;
 const btnQuests = document.getElementById('btn-quests')!;
 const btnMap = document.getElementById('btn-map')!;
 const minimapWrap = document.getElementById('minimap-wrap')!;
 const btnTitleLandscape = document.getElementById('btn-title-landscape')!;
 const btnTitleFullscreen = document.getElementById('btn-title-fullscreen')!;
+const titleLandscapeLabel = btnTitleLandscape.querySelector('.title-util-label')!;
+const titleFullscreenLabel = btnTitleFullscreen.querySelector('.title-util-label')!;
 const btnTitleShare = document.getElementById('btn-title-share')!;
 const btnLandscape = document.getElementById('btn-landscape')!;
 const btnFullscreen = document.getElementById('btn-fullscreen')!;
@@ -75,7 +84,7 @@ const btnZenExit = document.getElementById('btn-zen-exit')!;
 const btnShare = document.getElementById('btn-share')!;
 const btnSave = document.getElementById('btn-save')!;
 const btnAudio = document.getElementById('btn-audio')!;
-const btnAudioImg = document.getElementById('btn-audio-img') as HTMLImageElement;
+const audioIcon = document.getElementById('btn-audio-icon')!;
 const btnHome = document.getElementById('btn-home')!;
 const chapterDropdown = document.getElementById('chapter-dropdown')!;
 const chapterDropdownBtn = document.getElementById('chapter-dropdown-btn')!;
@@ -86,6 +95,8 @@ const interactPrompt = document.getElementById('interact-prompt')!;
 const interactLabel = document.getElementById('interact-label')!;
 const subtitleBar = document.getElementById('subtitle-bar')!;
 const subtitleText = document.getElementById('subtitle-text')!;
+const subtitlePortrait = document.getElementById('subtitle-portrait')!;
+const subtitleSpeaker = document.getElementById('subtitle-speaker')!;
 
 const invLevel = document.getElementById('inv-level')!;
 const invGold = document.getElementById('inv-gold')!;
@@ -104,17 +115,26 @@ const hudBossBar = document.getElementById('hud-boss-bar')!;
 const hudBossName = document.getElementById('hud-boss-name')!;
 const hudBossHpText = document.getElementById('hud-boss-hp-text')!;
 const hudBossFill = document.getElementById('hud-boss-fill')!;
+const touchActions = document.getElementById('touch-actions')!;
 const staminaWheel = document.getElementById('stamina-wheel')!;
 const staminaArc = document.getElementById('stamina-arc') as unknown as SVGCircleElement;
 const btnCombatMode = document.getElementById('btn-combat-mode')!;
 const combatModeBadge = document.getElementById('combat-mode-badge')!;
 const btnTouchDescend = document.getElementById('btn-touch-descend')!;
 const btnTouchSprint = document.getElementById('btn-touch-sprint')!;
+const tagTouchSprint = document.getElementById('tag-touch-sprint')!;
 const btnTouchCarpet = document.getElementById('btn-touch-carpet')!;
 const tagTouchCarpet = document.getElementById('tag-touch-carpet')!;
 const btnTouchAttack = document.getElementById('btn-touch-attack')!;
-const btnAttackImg = document.getElementById('btn-attack-img') as HTMLImageElement;
-const tagTouchAttack = document.getElementById('tag-touch-attack')!;
+const skillButtons = COMBAT_SKILL_SLOTS.map((slot) => {
+  const button = document.getElementById(`btn-skill-${slot}`) as HTMLButtonElement;
+  return {
+    slot,
+    button,
+    label: button.querySelector<HTMLElement>('.action-tag')!,
+    count: button.querySelector<HTMLElement>('.skill-cooldown')!
+  };
+});
 const btnTouchJump = document.getElementById('btn-touch-jump')!;
 const tagTouchJump = document.getElementById('tag-touch-jump')!;
 const btnTouchInteract = document.getElementById('btn-touch-interact')!;
@@ -122,10 +142,6 @@ const btnTouchInteract = document.getElementById('btn-touch-interact')!;
 const questBoardModal = document.getElementById('quest-board-modal')!;
 const btnCloseQb = document.getElementById('btn-close-qb')!;
 const btnQbSave = document.getElementById('btn-qb-save')!;
-const qbStats = document.getElementById('qb-stats')!;
-const tabQbMain = document.getElementById('tab-qb-main')!;
-const tabQbSide = document.getElementById('tab-qb-side')!;
-const qbList = document.getElementById('qb-list')!;
 
 const mapModal = document.getElementById('map-modal')!;
 const btnCloseMap = document.getElementById('btn-close-map')!;
@@ -155,6 +171,7 @@ const btnCaveContinue = document.getElementById('btn-cave-continue')!;
 const btnCaveExport = document.getElementById('btn-cave-export')!;
 const finaleModal = document.getElementById('finale-modal')!;
 const finaleChoices = document.getElementById('finale-choices')!;
+const finaleNote = document.getElementById('finale-note')!;
 const finaleActions = document.getElementById('finale-actions')!;
 const btnSavePostcard = document.getElementById('btn-save-postcard')!;
 const btnReplay = document.getElementById('btn-replay')!;
@@ -163,15 +180,65 @@ const btnPortraitClose = document.getElementById('btn-portrait-close')!;
 const btnPortraitGoLandscape = document.getElementById('btn-portrait-go-landscape')!;
 const btnPortraitDismiss = document.getElementById('btn-portrait-dismiss')!;
 
+// Expanded main-quest UI: star dial, fate tree, postcard gallery, toasts
+const sundialModal = document.getElementById('sundial-modal')!;
+const sundialGrid = document.getElementById('sundial-grid')!;
+const sundialCurrent = document.getElementById('sundial-current')!;
+const btnCloseSundial = document.getElementById('btn-close-sundial')!;
+const btnCloseSundialFoot = document.getElementById('btn-close-sundial-foot')!;
+const fateTreeModal = document.getElementById('fate-tree-modal')!;
+const fateNodes = document.getElementById('fate-nodes')!;
+const fateStageLabel = document.getElementById('fate-stage-label')!;
+const fateStageCount = document.getElementById('fate-stage-count')!;
+const fateProgressFill = document.getElementById('fate-progress-fill')!;
+const btnCloseFateTree = document.getElementById('btn-close-fate-tree')!;
+const btnCloseFateTreeFoot = document.getElementById('btn-close-fate-tree-foot')!;
+const btnFateGallery = document.getElementById('btn-fate-gallery')!;
+const postcardGalleryModal = document.getElementById('postcard-gallery-modal')!;
+const postcardGrid = document.getElementById('postcard-grid')!;
+const galleryCount = document.getElementById('gallery-count')!;
+const btnCloseGallery = document.getElementById('btn-close-gallery')!;
+const btnCloseGalleryFoot = document.getElementById('btn-close-gallery-foot')!;
+const toastLayer = document.getElementById('toast-layer')!;
+const btnFateTree = document.getElementById('btn-fate-tree')!;
+const btnPostcards = document.getElementById('btn-postcards')!;
+const btnOpenSundial = document.getElementById('btn-open-sundial')!;
+const hudRoyalBadge = document.getElementById('hud-royal-badge')!;
+
 let subtitleTimer: number | null = null;
 let activeWorld: OpenWorldController | null = null;
 let lastMapState: MinimapState | null = null;
-let lastInv: InventoryState | null = null;
-let activeQbTab: 'main' | 'side' = 'main';
 let loadToken = 0;
 let lastClockPhase: 'day' | 'night' = 'day';
 let portraitPromptDismissed = false;
 let hoveredMapPinId: string | null = null;
+let sundialCloseHandler: (() => void) | null = null;
+let fateTreeCloseHandler: (() => void) | null = null;
+let galleryCloseHandler: (() => void) | null = null;
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** 10 -> "10:00", 23.5 -> "23:30" */
+function formatClockHour(hour: number): string {
+  const totalMinutes = Math.max(0, Math.round(hour * 60));
+  const hh = String(Math.floor(totalMinutes / 60) % 24).padStart(2, '0');
+  const mm = String(totalMinutes % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  const tag = el.tagName.toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true;
+}
 
 function captureCanvasDataUrl(): string {
   if (activeWorld) {
@@ -195,8 +262,14 @@ const ui: GameUI = {
     hudQuest.textContent = questText;
     if (distanceText) hudSubhint.textContent = distanceText;
   },
-  showSubtitle(text: string, durationMs = 3600) {
-    subtitleText.textContent = text;
+  showSubtitle(text: string, durationMs = 3600, speaker) {
+    const portrait = speaker ? dialoguePortrait(speaker) : undefined;
+    subtitleBar.classList.toggle('has-speaker', Boolean(portrait));
+    subtitlePortrait.classList.toggle('hidden', !portrait);
+    subtitleSpeaker.classList.toggle('hidden', !portrait);
+    subtitleSpeaker.textContent = portrait?.name ?? '';
+    if (portrait) subtitlePortrait.style.setProperty('--portrait-position', portrait.position);
+    subtitleText.textContent = portrait ? text.replace(/^[^：]{1,24}：(?=“)/, '') : text;
     subtitleBar.classList.remove('hidden');
     if (subtitleTimer !== null) window.clearTimeout(subtitleTimer);
     subtitleTimer = window.setTimeout(() => {
@@ -206,12 +279,12 @@ const ui: GameUI = {
   setInteractPrompt(label: string | null) {
     if (!label) {
       interactPrompt.classList.add('hidden');
-      btnTouchInteract.classList.remove('ready');
+      btnTouchInteract.classList.add('hidden');
       return;
     }
     interactLabel.textContent = label;
     interactPrompt.classList.remove('hidden');
-    btnTouchInteract.classList.add('ready');
+    btnTouchInteract.classList.remove('hidden');
   },
   showRubOverlay(visible: boolean, percent = 0) {
     if (!visible) {
@@ -341,11 +414,18 @@ const ui: GameUI = {
     finaleChoices.innerHTML = '';
     finaleChoices.classList.remove('hidden');
     finaleActions.classList.add('hidden');
+    finaleNote.textContent = '';
+    finaleNote.classList.add('hidden');
     for (const ch of choices) {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'wish-card-btn';
-      btn.innerHTML = `<h4>${ch.title}</h4><p>${ch.description}</p>`;
+      btn.textContent = ch.title;
+      if (ch.unavailableReason) btn.setAttribute('aria-disabled', 'true');
       btn.onclick = () => {
+        finaleNote.textContent = ch.unavailableReason ?? ch.description;
+        finaleNote.classList.remove('hidden');
+        if (ch.unavailableReason) return;
         finaleChoices.classList.add('hidden');
         finaleActions.classList.remove('hidden');
         onSelect(ch.id);
@@ -359,14 +439,184 @@ const ui: GameUI = {
   hideFinaleModal() {
     finaleModal.classList.add('hidden');
   },
+  showSundialModal(opts: SundialModalOptions) {
+    sundialCurrent.textContent = `当前：${opts.currentLabel}`;
+    sundialGrid.innerHTML = '';
+    for (const opt of opts.options) {
+      const prepared = opt.id === 'day' ? opts.dayPrepared : opts.nightPrepared;
+      const disabled = opt.disabled === true;
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `sundial-option${opt.done ? ' done' : ''}${disabled ? ' disabled' : ''}${
+        prepared ? ' is-prepared' : ''
+      }`;
+      card.dataset.sundialId = opt.id;
+      card.disabled = disabled;
+      card.setAttribute('aria-pressed', opt.done ? 'true' : 'false');
+      const tagHtml = opt.statusTag
+        ? `<span class="wish-status-tag${opt.done ? ' is-done' : ''}">${escapeHtml(opt.statusTag)}</span>`
+        : '';
+      card.innerHTML = `
+        <span class="sundial-option-glyph" aria-hidden="true">${opt.id === 'day' ? '☀' : '✦'}</span>
+        <span class="sundial-option-title">${escapeHtml(opt.title)}</span>
+        <span class="sundial-option-hour">${formatClockHour(opt.hour)}</span>
+        <span class="sundial-option-desc">${escapeHtml(opt.description)}</span>
+        <span class="sundial-option-foot">${tagHtml}${
+          opt.done
+            ? '<span class="sundial-done-mark">✔ 已拨动</span>'
+            : '<span class="sundial-done-mark is-todo">✧ 待拨动</span>'
+        }</span>
+      `;
+      card.onclick = () => {
+        if (disabled) return;
+        sundialModal.classList.add('hidden');
+        sundialCloseHandler = null;
+        syncModalInputLock();
+        opts.onSelect(opt.id);
+      };
+      sundialGrid.appendChild(card);
+    }
+    sundialCloseHandler = opts.onClose;
+    btnCloseSundial.onclick = dismissSundialModal;
+    btnCloseSundialFoot.onclick = dismissSundialModal;
+    sundialModal.classList.remove('hidden');
+    syncModalInputLock();
+  },
+  hideSundialModal() {
+    sundialModal.classList.add('hidden');
+    sundialCloseHandler = null;
+    syncModalInputLock();
+  },
+  showFateTreeModal(opts: FateTreeOptions) {
+    const stage = Math.max(0, Math.min(12, Math.round(opts.stage)));
+    fateStageLabel.textContent = opts.stageLabel;
+    fateStageCount.textContent = `${stage} / 12`;
+    fateProgressFill.style.width = `${(stage / 12) * 100}%`;
+    fateNodes.innerHTML = '';
+    for (const node of opts.nodes) {
+      const nodeEl = document.createElement('div');
+      nodeEl.className = `fate-node${node.unlocked ? '' : ' locked'}`;
+      nodeEl.dataset.nodeId = node.id;
+      const branchesHtml = node.branches
+        .map(
+          (branch) => `
+            <div class="fate-branch${branch.done ? ' is-done' : ''}">
+              <div class="fate-branch-info">
+                <span class="fate-branch-label">${branch.done ? '✔ ' : '✧ '}${escapeHtml(branch.label)}</span>
+                <span class="fate-branch-detail">${escapeHtml(branch.detail)}</span>
+              </div>
+              <button class="fate-replay-btn" type="button" data-branch-id="${escapeHtml(branch.id)}"${
+                node.unlocked ? '' : ' disabled'
+              }>↺ 无损重玩</button>
+            </div>`
+        )
+        .join('');
+      nodeEl.innerHTML = `
+        <div class="fate-node-head">
+          <span class="fate-node-badge" aria-hidden="true">${node.id}</span>
+          <div class="fate-node-titles">
+            <h3 class="fate-node-title">${escapeHtml(node.title)}</h3>
+            <p class="fate-node-subtitle">${escapeHtml(node.subtitle)}</p>
+          </div>
+          <span class="fate-node-state">${node.unlocked ? '已解锁' : '未解锁'}</span>
+        </div>
+        <div class="fate-branch-list">${branchesHtml}</div>
+      `;
+      for (const replayBtn of nodeEl.querySelectorAll<HTMLButtonElement>('.fate-replay-btn')) {
+        replayBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (!node.unlocked) return;
+          const branchId = replayBtn.dataset.branchId;
+          if (!branchId) return;
+          opts.onReplay(node.id, branchId);
+        });
+      }
+      fateNodes.appendChild(nodeEl);
+    }
+    fateTreeCloseHandler = opts.onClose;
+    btnCloseFateTree.onclick = dismissFateTreeModal;
+    btnCloseFateTreeFoot.onclick = dismissFateTreeModal;
+    btnFateGallery.onclick = () => {
+      ui.hideFateTreeModal();
+      opts.onOpenGallery();
+    };
+    fateTreeModal.classList.remove('hidden');
+    syncModalInputLock();
+  },
+  hideFateTreeModal() {
+    fateTreeModal.classList.add('hidden');
+    fateTreeCloseHandler = null;
+    syncModalInputLock();
+  },
+  showPostcardGallery(opts: PostcardGalleryOptions) {
+    const total = 8;
+    const unlocked = Math.max(0, Math.min(total, Math.round(opts.unlockedCount)));
+    galleryCount.textContent = `${unlocked} / ${total}`;
+    postcardGrid.innerHTML = '';
+    for (const pc of opts.postcards) {
+      const card = document.createElement('div');
+      card.className = `gallery-card${pc.unlocked ? '' : ' is-locked'}`;
+      card.dataset.postcardId = pc.id;
+      const imageSrc = pc.image ? pc.image : './ui/icon_star.png';
+      const captionHtml = pc.unlocked ? `<p class="gallery-caption">${escapeHtml(pc.caption)}</p>` : '';
+      const actionHtml = pc.unlocked
+        ? `<button class="gallery-export-btn" type="button" data-postcard-id="${escapeHtml(pc.id)}">⤓ 导出明信片</button>`
+        : '<span class="gallery-locked-hint">继续旅程以解锁</span>';
+      card.innerHTML = `
+        <div class="gallery-thumb">
+          <img src="${escapeHtml(imageSrc)}" alt="${escapeHtml(pc.title)}" loading="lazy" draggable="false" />
+          ${
+            pc.unlocked
+              ? ''
+              : '<div class="gallery-lock" aria-hidden="true"><span class="gallery-lock-icon">🔒</span><span class="gallery-lock-text">未解锁</span></div>'
+          }
+          <span class="gallery-stamp">${escapeHtml(pc.stamp)}</span>
+        </div>
+        <div class="gallery-body">
+          <span class="gallery-index">No.${String(pc.index).padStart(2, '0')} · ${pc.unlocked ? '已解锁' : '待解锁'}</span>
+          <h3 class="gallery-title">${escapeHtml(pc.title)}</h3>
+          ${captionHtml}
+          ${actionHtml}
+        </div>
+      `;
+      const exportBtn = card.querySelector<HTMLButtonElement>('.gallery-export-btn');
+      exportBtn?.addEventListener('click', () => opts.onExport(pc.id));
+      postcardGrid.appendChild(card);
+    }
+    galleryCloseHandler = opts.onClose;
+    btnCloseGallery.onclick = dismissPostcardGallery;
+    btnCloseGalleryFoot.onclick = dismissPostcardGallery;
+    postcardGalleryModal.classList.remove('hidden');
+    syncModalInputLock();
+  },
+  hidePostcardGallery() {
+    postcardGalleryModal.classList.add('hidden');
+    galleryCloseHandler = null;
+    syncModalInputLock();
+  },
+  showToast(text: string, kind: 'info' | 'unlock' | 'warn' = 'info') {
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${kind}`;
+    toast.setAttribute('role', 'status');
+    toast.textContent = text;
+    toastLayer.appendChild(toast);
+    while (toastLayer.children.length > 4) {
+      toastLayer.firstElementChild?.remove();
+    }
+    window.setTimeout(() => {
+      toast.classList.add('toast-out');
+      window.setTimeout(() => toast.remove(), 340);
+    }, 2600);
+  },
   updateHudState(inv: InventoryState, mapState: MinimapState) {
-    lastInv = inv;
     invLevel.textContent = `Lv.${inv.level}`;
     invGold.textContent = `${inv.gold}`;
     invShards.textContent = `${inv.shards}/${inv.maxShards}`;
     invRings.textContent = `${inv.ringsCleared}/${inv.maxRings}`;
     chipLamp.classList.toggle('locked', !inv.hasLamp);
+    chipLamp.classList.toggle('stolen', inv.heistActive === true);
     chipRing.classList.toggle('locked', !inv.hasRing);
+    hudRoyalBadge.classList.toggle('hidden', inv.hasRoyalBadge !== true);
 
     const hpPct = Math.max(0, Math.min(100, (inv.hp / Math.max(1, inv.maxHp)) * 100));
     hudHpFill.style.width = `${hpPct.toFixed(1)}%`;
@@ -383,26 +633,40 @@ const ui: GameUI = {
       hudBossBar.classList.add('hidden');
     }
 
-    btnTouchCarpet.classList.toggle('active', inv.flying);
-    tagTouchCarpet.textContent = inv.flying ? '降落' : '飞毯';
-    tagTouchJump.textContent = inv.flying ? '上升' : '跳跃';
-    btnTouchDescend.classList.toggle('hidden', !inv.flying);
-    btnTouchAttack.classList.toggle('hidden', inv.flying);
-    btnCombatMode.classList.toggle('hidden', inv.flying);
-
-    const modeMeta: Record<string, { badge: string; tag: string; icon: string }> = {
-      scimitar: { badge: '⚔ 弯刀', tag: '弯刀', icon: './ui/btn_sword.png' },
-      unarmed: { badge: '👊 拳脚', tag: '拳脚', icon: './ui/btn_fist.png' },
-      magic: { badge: '✦ 秘法', tag: '秘法', icon: './ui/btn_magic.png' }
-    };
-    const mm = modeMeta[inv.combatMode] ?? modeMeta.scimitar;
-    combatModeBadge.textContent = mm.badge;
-    tagTouchAttack.textContent = mm.tag;
-    if (!btnAttackImg.src.endsWith(mm.icon.replace('./', ''))) {
-      btnAttackImg.src = mm.icon;
+    if (touchActions.classList.contains('is-flying') !== inv.flying) {
+      touchActions.classList.toggle('is-flying', inv.flying);
+      touchActions.setAttribute('aria-label', inv.flying ? '飞毯操作' : '地面操作');
+      tagTouchCarpet.textContent = inv.flying ? '降落' : '飞毯';
+      tagTouchJump.textContent = inv.flying ? '上升' : '跳跃';
+      tagTouchSprint.textContent = inv.flying ? '加速' : '疾跑';
+      btnTouchCarpet.setAttribute('aria-label', tagTouchCarpet.textContent);
+      btnTouchJump.setAttribute('aria-label', tagTouchJump.textContent);
+      btnTouchSprint.setAttribute('aria-label', tagTouchSprint.textContent);
+      btnTouchDescend.classList.toggle('hidden', !inv.flying);
+      btnTouchAttack.classList.toggle('hidden', inv.flying);
+      btnCombatMode.classList.toggle('hidden', inv.flying);
     }
 
-    btnTouchSprint.classList.toggle('active', input.isSprinting() || inv.sprinting);
+    const modeNames = { scimitar: '弯刀', unarmed: '拳脚', magic: '秘法' };
+    combatModeBadge.textContent = modeNames[inv.combatMode];
+    touchActions.dataset.combatMode = inv.combatMode;
+    for (const { slot, button, label, count } of skillButtons) {
+      const skill = COMBAT_SKILLS[inv.combatMode][slot];
+      const remaining = Math.max(0, inv.skillCooldowns?.[slot] ?? 0);
+      const seconds = Math.ceil(remaining);
+      label.textContent = skill.name;
+      count.textContent = seconds ? String(seconds) : '';
+      button.style.setProperty('--cooldown-remaining', `${remaining / skill.cooldown * 100}%`);
+      button.classList.toggle('is-cooling', remaining > 0);
+      button.classList.toggle('hidden', inv.flying);
+      button.setAttribute('aria-disabled', String(remaining > 0));
+      button.setAttribute('aria-label', seconds ? `${skill.name}，冷却 ${seconds} 秒` : skill.name);
+      button.title = `${skill.name} · ${skill.cooldown} 秒冷却（${slot === 'quick' ? 'U' : 'I'}）`;
+    }
+
+    const sprintActive = input.isSprinting() || inv.sprinting;
+    btnTouchSprint.classList.toggle('active', sprintActive);
+    btnTouchSprint.setAttribute('aria-pressed', String(sprintActive));
     const full = inv.stamina >= 0.99 && !inv.sprinting;
     staminaWheel.classList.toggle('full', full);
     staminaWheel.classList.toggle('low', inv.stamina < 0.28);
@@ -411,7 +675,7 @@ const ui: GameUI = {
     const phase = inv.clockPhase ?? 'day';
     if (phase !== lastClockPhase) {
       lastClockPhase = phase;
-      clockIcon.src = phase === 'day' ? './ui/icon_clock_day.png' : './ui/icon_clock_night.png';
+      clockIcon.dataset.art = phase === 'day' ? 'sun' : 'moon';
     }
     lastMapState = mapState;
     mapRenderer.renderMinimap(mapState);
@@ -438,6 +702,32 @@ const ctx: ChapterContext = {
   ui,
   state: gameState
 };
+
+function dismissSundialModal(): void {
+  const onClose = sundialCloseHandler;
+  ui.hideSundialModal();
+  onClose?.();
+}
+
+function dismissFateTreeModal(): void {
+  const onClose = fateTreeCloseHandler;
+  ui.hideFateTreeModal();
+  onClose?.();
+}
+
+function dismissPostcardGallery(): void {
+  const onClose = galleryCloseHandler;
+  ui.hidePostcardGallery();
+  onClose?.();
+}
+
+function isAnyNewUiModalOpen(): boolean {
+  return (
+    !sundialModal.classList.contains('hidden') ||
+    !fateTreeModal.classList.contains('hidden') ||
+    !postcardGalleryModal.classList.contains('hidden')
+  );
+}
 
 function setProgress(pct: number, stageText = '正在构建阿格拉巴全境'): void {
   const v = Math.max(0, Math.min(100, Math.round(pct)));
@@ -528,45 +818,6 @@ function populateFastTravelList(): void {
   }
 }
 
-function renderQuestBoard(): void {
-  if (!activeWorld) return;
-  const { quests, trackedId } = activeWorld.getQuests();
-  const completedCount = quests.filter((q) => q.completed).length;
-  qbStats.innerHTML = `
-    <span>✦ 等级：<strong>Lv.${lastInv?.level ?? 1}</strong></span>
-    <span>🪙 金币：<strong>${lastInv?.gold ?? 0}</strong></span>
-    <span>📜 已完成任务：<strong>${completedCount}/${quests.length}</strong></span>
-    <span>⭐ 星辉碎片：<strong>${lastInv?.shards ?? 0}/12</strong></span>
-  `;
-
-  qbList.innerHTML = '';
-  for (const q of quests.filter((item) => item.category === activeQbTab)) {
-    const isTracked = q.id === trackedId;
-    const card = document.createElement('div');
-    card.className = `qb-item${isTracked ? ' tracked' : ''}${q.completed ? ' done' : ''}`;
-    card.innerHTML = `
-      <div class="qb-item-info">
-        <div class="qb-item-title">${q.completed ? '✔ ' : ''}${q.title}</div>
-        <div class="qb-item-desc">${q.description}</div>
-        <div class="qb-item-meta">
-          <span>进度：${q.current}/${q.target}</span>
-          <span>奖励：${q.rewardText}</span>
-        </div>
-      </div>
-      <button class="qb-track-btn${isTracked ? ' is-tracked' : ''}" type="button">
-        ${q.completed ? '已完成' : isTracked ? '追踪中' : '追踪指引'}
-      </button>
-    `;
-    const btn = card.querySelector<HTMLButtonElement>('.qb-track-btn')!;
-    btn.disabled = q.completed;
-    btn.onclick = () => {
-      activeWorld?.trackQuest(q.id);
-      renderQuestBoard();
-    };
-    qbList.appendChild(card);
-  }
-}
-
 function syncDropdownSelection(id: ChapterId): void {
   for (const item of chapterDropdownItems) {
     const match = item.dataset.chapter === id;
@@ -596,6 +847,9 @@ async function enterOpenWorld(
   ui.hideWishModal();
   ui.hideCavePostcardModal();
   ui.hideFinaleModal();
+  ui.hideSundialModal();
+  ui.hideFateTreeModal();
+  ui.hidePostcardGallery();
   ui.showRubOverlay(false);
   portraitLandscapeModal.classList.add('hidden');
   mapModal.classList.add('hidden');
@@ -694,38 +948,56 @@ for (const item of chapterDropdownItems) {
 }
 
 document.addEventListener('pointerdown', (e) => {
-  if (!chapterDropdown.contains(e.target as Node)) {
+  const target = e.target as Element;
+  if (!hudTools.contains(target)) hudTools.open = false;
+  if (!chapterDropdown.contains(target)) {
     chapterDropdownMenu.classList.add('hidden');
     chapterDropdownBtn.setAttribute('aria-expanded', 'false');
   }
+});
+
+hudTools.addEventListener('click', (event) => {
+  if ((event.target as Element).closest('.hud-tools-grid button')) hudTools.open = false;
 });
 
 btnClock.addEventListener('click', () => {
   activeWorld?.skipTimeHours(4);
 });
 
+const questBoard = new QuestBoard(questBoardModal, (id) => {
+  if (activeWorld?.getQuests().trackedId !== id) activeWorld?.trackQuest(id);
+  closeQuestBoard();
+});
 function openQuestBoard(): void {
-  renderQuestBoard();
-  questBoardModal.classList.remove('hidden');
+  if (!activeWorld) return;
+  const { quests, trackedId } = activeWorld.getQuests();
+  questBoard.open(quests, trackedId);
+  syncModalInputLock();
+}
+function closeQuestBoard(): void {
+  questBoard.close();
+  syncModalInputLock();
 }
 hudQuestCard.addEventListener('click', openQuestBoard);
 btnQuests.addEventListener('click', openQuestBoard);
-btnCloseQb.addEventListener('click', () => questBoardModal.classList.add('hidden'));
+btnCloseQb.addEventListener('click', closeQuestBoard);
 btnQbSave.addEventListener('click', () => activeWorld?.saveNow());
-tabQbMain.addEventListener('click', () => {
-  activeQbTab = 'main';
-  tabQbMain.classList.add('active');
-  tabQbSide.classList.remove('active');
-  renderQuestBoard();
-});
-tabQbSide.addEventListener('click', () => {
-  activeQbTab = 'side';
-  tabQbSide.classList.add('active');
-  tabQbMain.classList.remove('active');
-  renderQuestBoard();
-});
 
 btnSave.addEventListener('click', () => activeWorld?.saveNow());
+
+// Expanded main-quest panels: fate tree / postcard gallery / star dial
+btnFateTree.addEventListener('click', () => {
+  if (!activeWorld) return;
+  activeWorld.openFateTree?.();
+});
+btnPostcards.addEventListener('click', () => {
+  if (!activeWorld) return;
+  activeWorld.openPostcardGallery?.();
+});
+btnOpenSundial.addEventListener('click', () => {
+  closeWorldMap();
+  activeWorld?.openSundialPanel?.();
+});
 
 function openWorldMap(): void {
   hoveredMapPinId = null;
@@ -770,7 +1042,8 @@ fullCanvas.addEventListener('click', (e) => {
 btnAudio.addEventListener('click', () => {
   audio.unlock();
   const muted = audio.toggleMute();
-  btnAudioImg.src = muted ? './ui/btn_audio_off.png' : './ui/btn_audio_on.png';
+  audioIcon.dataset.art = muted ? 'muted' : 'audio';
+  btnAudio.setAttribute('aria-pressed', String(muted));
   btnAudio.classList.toggle('muted', muted);
 });
 
@@ -826,11 +1099,11 @@ function syncDisplayModeButtons(): void {
 
   btnFullscreen.classList.toggle('active', fsActive);
   btnTitleFullscreen.classList.toggle('active', fsActive);
-  btnTitleFullscreen.textContent = fsActive ? '✕ 退出全屏' : '⛶ 全屏游玩';
+  titleFullscreenLabel.textContent = fsActive ? '退出全屏' : '全屏游玩';
 
   btnLandscape.classList.toggle('active', forceLand || window.innerWidth > window.innerHeight);
   btnTitleLandscape.classList.toggle('active', isLandscape);
-  btnTitleLandscape.textContent = forceLand ? '⟳ 恢复竖屏' : isLandscape ? '⟳ 横屏已开启' : '⟳ 横屏模式';
+  titleLandscapeLabel.textContent = forceLand ? '恢复竖屏' : isLandscape ? '横屏已开启' : '横屏模式';
 }
 
 function syncPortraitPrompt(): void {
@@ -1028,17 +1301,31 @@ btnPortraitGoLandscape.addEventListener('click', () => void enterFullscreenLands
 
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
+  if (isTypingTarget(e.target)) return;
   if (e.code === 'Escape') {
+    if (!sundialModal.classList.contains('hidden')) {
+      dismissSundialModal();
+      return;
+    }
+    if (!fateTreeModal.classList.contains('hidden')) {
+      dismissFateTreeModal();
+      return;
+    }
+    if (!postcardGalleryModal.classList.contains('hidden')) {
+      dismissPostcardGallery();
+      return;
+    }
     if (!mapModal.classList.contains('hidden')) {
       closeWorldMap();
       return;
     }
     if (!questBoardModal.classList.contains('hidden')) {
-      questBoardModal.classList.add('hidden');
+      closeQuestBoard();
       return;
     }
   }
   if (e.code === 'KeyM' && !hud.classList.contains('hidden') && titleScreen.classList.contains('hidden')) {
+    if (isAnyNewUiModalOpen()) return;
     if (!mapModal.classList.contains('hidden')) {
       closeWorldMap();
     } else if (questBoardModal.classList.contains('hidden')) {
@@ -1046,8 +1333,23 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
+  const newUiModalOpen = isAnyNewUiModalOpen();
+  // F = fate tree, P = postcard gallery. Fullscreen stays reachable on Shift+F
+  // because bare F is now the fate-tree shortcut (was the fullscreen key).
   if (e.code === 'KeyF' && !hud.classList.contains('hidden')) {
-    void toggleFullscreen();
+    if (e.shiftKey) {
+      void toggleFullscreen();
+    } else if (!fateTreeModal.classList.contains('hidden')) {
+      dismissFateTreeModal();
+    } else if (!newUiModalOpen) {
+      activeWorld?.openFateTree?.();
+    }
+  } else if (e.code === 'KeyP' && !hud.classList.contains('hidden')) {
+    if (!postcardGalleryModal.classList.contains('hidden')) {
+      dismissPostcardGallery();
+    } else if (!newUiModalOpen) {
+      activeWorld?.openPostcardGallery?.();
+    }
   } else if (e.code === 'KeyH' && !hud.classList.contains('hidden')) {
     setZenMode(!document.body.classList.contains('zen-mode'));
   }
@@ -1066,6 +1368,9 @@ btnHome.addEventListener('click', () => {
   wishModal.classList.add('hidden');
   wishModal.dataset.caveWish = '0';
   cavePostcardModal.classList.add('hidden');
+  ui.hideSundialModal();
+  ui.hideFateTreeModal();
+  ui.hidePostcardGallery();
   syncModalInputLock();
   titleScreen.classList.remove('hidden');
 });
@@ -1084,11 +1389,11 @@ const JOY_DEADZONE = 0.18;
 function isCaveModalInputLocked(): boolean {
   const caveWishOpen = !wishModal.classList.contains('hidden') && wishModal.dataset.caveWish === '1';
   const postcardOpen = !cavePostcardModal.classList.contains('hidden');
-  return caveWishOpen || postcardOpen;
+  return caveWishOpen || postcardOpen || isAnyNewUiModalOpen();
 }
 
 function syncModalInputLock(): void {
-  const locked = isCaveModalInputLocked();
+  const locked = isCaveModalInputLocked() || !questBoardModal.classList.contains('hidden');
   input.setWorldInputLocked(locked);
   if (locked) {
     joyPointerId = null;
@@ -1193,6 +1498,18 @@ btnTouchAttack.addEventListener('pointerdown', (e) => {
   if (input.isWorldInputLocked()) return;
   input.queueAttack();
 });
+
+for (const { button, slot } of skillButtons) {
+  button.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (button.getAttribute('aria-disabled') === 'true') return;
+    input.queueAttack(slot);
+  });
+  button.addEventListener('click', (e) => {
+    if (e.detail === 0 && button.getAttribute('aria-disabled') !== 'true') input.queueAttack(slot);
+  });
+}
 
 btnTouchDescend.addEventListener('pointerdown', (e) => {
   e.preventDefault();

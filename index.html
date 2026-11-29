@@ -101,13 +101,13 @@
 
             <div class="title-util-row">
               <button id="btn-title-landscape" class="title-share-btn" type="button" title="切换横屏游玩视野">
-                <span>⟳ 横屏模式</span>
+                <span class="utility-art" data-art="landscape" aria-hidden="true"></span><span class="title-util-label">横屏模式</span>
               </button>
               <button id="btn-title-fullscreen" class="title-share-btn" type="button" title="开启全屏沉浸体验">
-                <span>⛶ 全屏游玩</span>
+                <span class="utility-art" data-art="fullscreen" aria-hidden="true"></span><span class="title-util-label">全屏游玩</span>
               </button>
               <button id="btn-title-share" class="title-share-btn" type="button" title="复制链接分享给好友">
-                <span>🔗 分享给好友</span>
+                <span class="utility-art" data-art="share" aria-hidden="true"></span><span class="title-util-label">分享给好友</span>
               </button>
             </div>
 
@@ -165,7 +165,7 @@
       <!-- 3. Commercial Ornate Arabian HUD -->
       <div id="hud" class="hud hidden">
         <div id="damage-flash" class="damage-flash" aria-hidden="true"></div>
-        <div class="hud-top-bar">
+        <div class="hud-top-bar hud-compact">
           <!-- Top-Left: Larger Heading-Up Rotating Minimap + Ornate Quest Plaque & HP Bar -->
           <div class="hud-top-left-col">
             <div class="hud-top-left-row">
@@ -177,15 +177,22 @@
               <button id="hud-quest-card" class="hud-quest-card" type="button" title="打开冒险任务看板">
                 <div class="quest-card-top">
                   <span id="hud-chapter" class="hud-chapter">✦ 主线追踪</span>
+                  <span id="hud-royal-badge" class="hud-royal-badge hidden" title="随身携带的王室腰牌">👑 腰牌</span>
                   <span id="hud-subhint" class="hud-dist-pill">距离 0m</span>
                 </div>
                 <div id="hud-quest" class="hud-quest">前往集市东口拜访神秘“叔叔”</div>
               </button>
             </div>
-            <div id="hud-hp-wrap" class="hud-hp-wrap" title="阿拉丁生命值（靠近集市喷泉可瞬间回满）">
-              <span class="hp-heart">♥</span>
-              <div class="hp-track"><div id="hud-hp-fill" class="hp-fill" style="width: 100%"></div></div>
-              <span id="hud-hp-text" class="hp-text">100/100</span>
+            <div class="hud-player-strip">
+              <div id="hud-hp-wrap" class="hud-hp-wrap" title="阿拉丁生命值（靠近集市喷泉可瞬间回满）">
+                <span class="utility-art" data-art="heart" aria-hidden="true"></span>
+                <div class="hp-track"><div id="hud-hp-fill" class="hp-fill" style="width: 100%"></div></div>
+                <span id="hud-hp-text" class="hp-text">100/100</span>
+              </div>
+              <div class="hud-inventory">
+                <div class="inv-chip" title="冒险等级"><span id="inv-level">Lv.1</span></div>
+                <div class="inv-chip" title="阿拉伯金币"><span class="utility-art" data-art="coin" aria-hidden="true"></span><span id="inv-gold">0</span></div>
+              </div>
             </div>
           </div>
 
@@ -197,22 +204,11 @@
             <div class="boss-track"><div id="hud-boss-fill" class="boss-fill" style="width: 100%"></div></div>
           </div>
 
-          <!-- Top-Right: Aligned Ornate Utility Bar + Inventory Strip -->
           <div class="hud-top-right-col">
             <div class="hud-top-right">
-              <button id="btn-clock" class="hud-ornate-pill hud-clock-pill" type="button" title="实时昼夜流转（点击可快进时间）">
-                <img id="clock-icon" class="clock-icon-img" src="./ui/icon_clock_day.png" alt="" draggable="false" />
-                <span id="clock-label">17:24 · 黄昏</span>
-              </button>
-              <button id="btn-quests" class="hud-sprite-btn" type="button" title="冒险任务看板">
-                <img src="./ui/btn_quests.png" alt="任务" draggable="false" />
-              </button>
-              <button id="btn-map" class="hud-sprite-btn" type="button" title="世界地图">
-                <img src="./ui/btn_map.png" alt="地图" draggable="false" />
-              </button>
               <div id="chapter-dropdown" class="custom-dropdown">
                 <button id="chapter-dropdown-btn" class="hud-dropdown-btn" type="button" aria-expanded="false">
-                  <span class="dd-gem">✦</span>
+                  <span class="utility-art dd-gem" data-art="star" aria-hidden="true"></span>
                   <span id="chapter-dropdown-label">集市喷泉</span>
                   <span class="dd-caret">▾</span>
                 </button>
@@ -221,67 +217,85 @@
                   <button class="dd-item" type="button" data-chapter="ch2">奇迹狮窟</button>
                   <button class="dd-item" type="button" data-chapter="ch3a">月光露台</button>
                   <button class="dd-item" type="button" data-chapter="ch3b">魔毯云海</button>
+                  <button class="dd-item" type="button" data-chapter="ch3c_date">南阳台夜游</button>
+                  <button class="dd-item" type="button" data-chapter="ch3d_heist">新灯换旧灯</button>
+                  <button class="dd-item" type="button" data-chapter="ch4a_ruins">古城星象</button>
                   <button class="dd-item" type="button" data-chapter="ch4">白玉王宫</button>
                   <button class="dd-item" type="button" data-chapter="ch5">破晓露台</button>
                 </div>
               </div>
-              <button id="btn-landscape" class="hud-sprite-btn" type="button" title="横屏/竖屏模式" aria-label="横屏模式">
-                <img src="./ui/btn_landscape.png" alt="横屏" draggable="false" />
+              <button id="btn-quests" class="hud-sprite-btn hud-quick-btn hud-quick-quests" type="button" title="冒险任务看板">
+                <span class="action-art" style="--art-x: 0.0000%; --art-y: 66.6667%" aria-hidden="true"></span>
+                <span>任务</span>
               </button>
-              <button id="btn-fullscreen" class="hud-sprite-btn" type="button" title="全屏模式" aria-label="全屏模式">
-                <img src="./ui/btn_fullscreen.png" alt="全屏" draggable="false" />
+              <button id="btn-map" class="hud-sprite-btn hud-quick-btn hud-quick-map" type="button" title="世界地图">
+                <span class="action-art" style="--art-x: 33.3333%; --art-y: 66.6667%" aria-hidden="true"></span>
+                <span>地图</span>
               </button>
-              <button id="btn-zen" class="hud-sprite-btn" type="button" title="纯净观景模式（隐藏界面）" aria-label="纯净观景">
-                <img src="./ui/btn_zen.png" alt="观景" draggable="false" />
-              </button>
-              <button id="btn-share" class="hud-sprite-btn" type="button" title="分享游戏链接给好友" aria-label="分享">
-                <img src="./ui/btn_share.png" alt="分享" draggable="false" />
-              </button>
-              <button id="btn-save" class="hud-sprite-btn" type="button" title="立即保存进度" aria-label="保存">
-                <img src="./ui/btn_save.png" alt="保存" draggable="false" />
-              </button>
-              <button id="btn-audio" class="hud-sprite-btn" type="button" title="声音开关" aria-label="声音">
-                <img id="btn-audio-img" src="./ui/btn_audio_on.png" alt="声音" draggable="false" />
-              </button>
-              <button id="btn-home" class="hud-sprite-btn" type="button" title="返回封面" aria-label="返回封面">
-                <img src="./ui/btn_home.png" alt="封面" draggable="false" />
-              </button>
+              <details id="hud-tools" class="hud-tools">
+                <summary aria-label="更多操作"><span class="action-art" style="--art-x: 66.6667%; --art-y: 66.6667%" aria-hidden="true"></span></summary>
+                <div class="hud-tools-panel">
+                  <div class="hud-tools-grid">
+                    <button id="btn-fate-tree" class="hud-sprite-btn" type="button" title="星夜命运树 · 检查点无损重玩（F）" aria-label="星夜命运树">
+                      <span class="utility-art" data-art="tree" aria-hidden="true"></span>
+                      <span aria-hidden="true">命运树</span>
+                    </button>
+                    <button id="btn-postcards" class="hud-sprite-btn" type="button" title="旅途明信片图鉴（P）" aria-label="明信片图鉴">
+                      <span class="utility-art" data-art="postcards" aria-hidden="true"></span>
+                      <span aria-hidden="true">明信片</span>
+                    </button>
+                    <button id="btn-landscape" class="hud-sprite-btn" type="button" title="横屏/竖屏模式" aria-label="横屏模式">
+                      <span class="utility-art" data-art="landscape" aria-hidden="true"></span>
+                      <span aria-hidden="true">横竖屏</span>
+                    </button>
+                    <button id="btn-fullscreen" class="hud-sprite-btn" type="button" title="全屏模式" aria-label="全屏模式">
+                      <span class="utility-art" data-art="fullscreen" aria-hidden="true"></span>
+                      <span aria-hidden="true">全屏</span>
+                    </button>
+                    <button id="btn-zen" class="hud-sprite-btn" type="button" title="纯净观景模式（隐藏界面）" aria-label="纯净观景">
+                      <span class="utility-art" data-art="eye" aria-hidden="true"></span>
+                      <span aria-hidden="true">观景</span>
+                    </button>
+                    <button id="btn-share" class="hud-sprite-btn" type="button" title="分享游戏链接给好友" aria-label="分享">
+                      <span class="utility-art" data-art="share" aria-hidden="true"></span>
+                      <span aria-hidden="true">分享</span>
+                    </button>
+                    <button id="btn-save" class="hud-sprite-btn" type="button" title="立即保存进度" aria-label="保存">
+                      <span class="action-art " style="--art-x: 66.6667%; --art-y: 100%" aria-hidden="true"></span>
+                      <span aria-hidden="true">存档</span>
+                    </button>
+                    <button id="btn-audio" class="hud-sprite-btn" type="button" title="声音开关" aria-label="静音" aria-pressed="false">
+                      <span id="btn-audio-icon" class="utility-art" data-art="audio" aria-hidden="true"></span>
+                      <span aria-hidden="true">声音</span>
+                    </button>
+                    <button id="btn-home" class="hud-sprite-btn" type="button" title="返回封面" aria-label="返回封面">
+                      <span class="utility-art" data-art="home" aria-hidden="true"></span>
+                      <span aria-hidden="true">回封面</span>
+                    </button>
+                  </div>
+                  <div class="hud-inventory hud-collection" aria-label="收集进度">
+                    <div class="inv-chip" title="星辉碎片"><span class="utility-art inv-icon" data-art="star" aria-hidden="true"></span><span id="inv-shards">0/12</span></div>
+                    <div class="inv-chip" title="云霄光环"><span class="utility-art inv-icon" data-art="ring" aria-hidden="true"></span><span id="inv-rings">0/6</span></div>
+                    <div id="chip-lamp" class="inv-chip locked" title="古老神灯"><span class="utility-art inv-icon" data-art="lamp" aria-hidden="true"></span></div>
+                    <div id="chip-ring" class="inv-chip locked" title="守护魔戒"><span class="utility-art inv-icon" data-art="ring" aria-hidden="true"></span></div>
+                  </div>
+                </div>
+              </details>
             </div>
-
-            <div class="hud-inventory">
-              <div class="inv-chip" title="冒险等级">
-                <span id="inv-level">Lv.1</span>
-              </div>
-              <div class="inv-chip" title="阿拉伯金币">
-                <span class="coin-dot"></span>
-                <span id="inv-gold">0</span>
-              </div>
-              <div class="inv-chip" title="星辉碎片">
-                <img src="./ui/icon_star.png" alt="" class="inv-icon" />
-                <span id="inv-shards">0/12</span>
-              </div>
-              <div class="inv-chip" title="云霄光环">
-                <span class="inv-ring-dot"></span>
-                <span id="inv-rings">0/6</span>
-              </div>
-              <div id="chip-lamp" class="inv-chip locked" title="古老神灯">
-                <img src="./ui/icon_lamp.png" alt="" class="inv-icon" />
-              </div>
-              <div id="chip-ring" class="inv-chip locked" title="守护魔戒">
-                <img src="./ui/icon_ring.png" alt="" class="inv-icon" />
-              </div>
-            </div>
+            <button id="btn-clock" class="hud-ornate-pill hud-clock-pill" type="button" title="实时昼夜流转（点击可快进时间）">
+                <span id="clock-icon" class="utility-art clock-icon-img" data-art="sun" aria-hidden="true"></span>
+                <span id="clock-label">17:24 · 黄昏</span>
+              </button>
           </div>
         </div>
 
-        <!-- Context Action Pill (Pure Label — Zero Keyboard Keys!) -->
-        <button id="interact-prompt" class="interact-prompt hidden" type="button">
-          <span id="interact-label">交互</span>
-        </button>
-
         <!-- Ornate AI Dialogue Subtitle Frame -->
-        <div id="subtitle-bar" class="subtitle-bar hidden">
-          <span id="subtitle-text"></span>
+        <div id="subtitle-bar" class="subtitle-bar hidden" role="status">
+          <span id="subtitle-portrait" class="dialogue-portrait dialogue-portrait-floating hidden" aria-hidden="true"></span>
+          <div class="subtitle-copy">
+            <span id="subtitle-speaker" class="subtitle-speaker hidden"></span>
+            <span id="subtitle-text"></span>
+          </div>
         </div>
 
         <!-- Bottom-Left: Full-Quadrant Dynamic Floating Virtual Joystick Zone (Honor-of-Kings style) -->
@@ -294,42 +308,50 @@
           </div>
         </div>
 
-        <!-- Zelda Emerald Stamina Wheel -->
-        <div id="stamina-wheel" class="stamina-wheel full" aria-label="体力环">
-          <svg viewBox="0 0 38 38" class="stamina-svg">
-            <circle cx="19" cy="19" r="15" class="stamina-track" />
-            <circle id="stamina-arc" cx="19" cy="19" r="15" class="stamina-arc" />
-          </svg>
-        </div>
-
-        <!-- Bottom-Right: Asymmetric Thumb-Arc Action + Multi-Mode Combat + Flight Controls -->
-        <div id="touch-actions" class="touch-actions">
+        <div id="touch-actions" class="touch-actions" role="group" aria-label="地面操作">
+          <button id="interact-prompt" class="interact-prompt hidden" type="button">
+            <span id="interact-label">交互</span>
+          </button>
           <button id="btn-combat-mode" class="combat-mode-pill" type="button" title="切换战斗流派：弯刀 / 拳脚 / 秘法">
             <span id="combat-mode-badge">⚔ 弯刀</span>
-            <span class="combat-mode-swap">换式</span>
+            <span class="combat-mode-swap action-art" style="--art-x: 100%; --art-y: 100%" aria-hidden="true"></span>
           </button>
           <button id="btn-touch-descend" class="sprite-action-btn action-descend hidden" type="button" aria-label="下降">
-            <span class="btn-icon-box"><img src="./ui/btn_descend.png" alt="下降" draggable="false" /></span>
+            <span class="btn-icon-box action-art" style="--art-x: 33.3333%; --art-y: 33.3333%" aria-hidden="true"></span>
             <span class="action-tag">下降</span>
           </button>
           <button id="btn-touch-carpet" class="sprite-action-btn action-skill" type="button" aria-label="飞毯">
-            <span class="btn-icon-box"><img src="./ui/btn_carpet.png" alt="飞毯" draggable="false" /></span>
+            <span class="btn-icon-box action-art" style="--art-x: 100.0000%; --art-y: 0.0000%" aria-hidden="true"></span>
             <span id="tag-touch-carpet" class="action-tag">飞毯</span>
           </button>
-          <button id="btn-touch-sprint" class="sprite-action-btn action-aux" type="button" aria-label="疾跑">
-            <span class="btn-icon-box"><img src="./ui/btn_sprint.png" alt="疾跑" draggable="false" /></span>
-            <span class="action-tag">疾跑</span>
+          <button id="btn-touch-sprint" class="sprite-action-btn action-aux" type="button" aria-label="疾跑" aria-pressed="false">
+            <span class="btn-icon-box action-art" style="--art-x: 66.6667%; --art-y: 33.3333%" aria-hidden="true"></span>
+            <span id="stamina-wheel" class="stamina-wheel full" aria-hidden="true">
+              <svg viewBox="0 0 38 38" class="stamina-svg">
+                <circle cx="19" cy="19" r="15" class="stamina-track" />
+                <circle id="stamina-arc" cx="19" cy="19" r="15" class="stamina-arc" />
+              </svg>
+            </span>
+            <span id="tag-touch-sprint" class="action-tag">疾跑</span>
           </button>
           <button id="btn-touch-attack" class="sprite-action-btn action-attack" type="button" aria-label="攻击">
-            <span class="btn-icon-box"><img id="btn-attack-img" src="./ui/btn_sword.png" alt="攻击" draggable="false" /></span>
-            <span id="tag-touch-attack" class="action-tag">弯刀</span>
+            <span class="btn-icon-box action-art" style="--art-x: 0.0000%; --art-y: 0.0000%" aria-hidden="true"></span>
+            <span id="tag-touch-attack" class="action-tag">普攻</span>
+          </button>
+          <button id="btn-skill-quick" class="sprite-action-btn combat-skill-btn combat-skill-quick" type="button" aria-keyshortcuts="U">
+            <span class="combat-skill-icon" aria-hidden="true"><span class="skill-cooldown"></span></span>
+            <span class="action-tag">回锋斩</span>
+          </button>
+          <button id="btn-skill-heavy" class="sprite-action-btn combat-skill-btn combat-skill-heavy" type="button" aria-keyshortcuts="I">
+            <span class="combat-skill-icon" aria-hidden="true"><span class="skill-cooldown"></span></span>
+            <span class="action-tag">满月斩</span>
           </button>
           <button id="btn-touch-jump" class="sprite-action-btn action-secondary" type="button" aria-label="跳跃">
-            <span class="btn-icon-box"><img src="./ui/btn_jump.png" alt="跳跃" draggable="false" /></span>
+            <span class="btn-icon-box action-art" style="--art-x: 0.0000%; --art-y: 33.3333%" aria-hidden="true"></span>
             <span id="tag-touch-jump" class="action-tag">跳跃</span>
           </button>
-          <button id="btn-touch-interact" class="sprite-action-btn action-primary interact-main" type="button" aria-label="互动">
-            <span class="btn-icon-box"><img src="./ui/btn_interact.png" alt="互动" draggable="false" /></span>
+          <button id="btn-touch-interact" class="sprite-action-btn action-primary interact-main hidden" type="button" aria-label="互动">
+            <span class="btn-icon-box action-art" style="--art-x: 100.0000%; --art-y: 33.3333%" aria-hidden="true"></span>
             <span class="action-tag">互动</span>
           </button>
         </div>
@@ -337,25 +359,62 @@
 
       <button id="btn-zen-exit" class="zen-exit-btn hidden" type="button" title="恢复游戏界面">✦ 显示界面</button>
 
-      <!-- 4. Quest & Activity Board Modal -->
-      <div id="quest-board-modal" class="modal-overlay hidden">
+      <!-- 4. Quest journal -->
+      <div id="quest-board-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="qb-title">
         <div class="modal-card quest-board-card">
-          <div class="map-modal-header">
-            <div>
-              <p class="modal-eyebrow">✦ 阿格拉巴冒险手札 · 活动看板</p>
-              <h2 class="modal-title">主线篇章与支线奇遇</h2>
+          <header class="qb-header">
+            <div class="qb-title-group">
+              <span class="qb-emblem action-art" style="--art-x: 0%; --art-y: 66.6667%" aria-hidden="true"></span>
+              <h2 id="qb-title">冒险任务</h2>
             </div>
             <div class="qb-header-actions">
-              <button id="btn-qb-save" class="hud-ornate-pill" type="button">💾 保存进度</button>
-              <button id="btn-close-qb" class="hud-ornate-pill" type="button">✕ 关闭</button>
+              <button id="btn-qb-save" class="hud-ornate-pill" type="button"><span class="action-art" style="--art-x: 66.6667%; --art-y: 100%" aria-hidden="true"></span>保存</button>
+              <button id="btn-close-qb" class="hud-ornate-pill" type="button" aria-label="关闭任务面板"><span class="action-art" style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span></button>
             </div>
+          </header>
+          <div class="qb-body">
+            <nav class="qb-tabs" aria-label="任务分类">
+              <button id="tab-qb-main" class="qb-tab active" type="button" aria-pressed="true"><span class="action-art" style="--art-x: 0%; --art-y: 66.6667%" aria-hidden="true"></span>主线<span id="qb-main-count" class="qb-tab-count"></span></button>
+              <button id="tab-qb-side" class="qb-tab" type="button" aria-pressed="false"><span class="action-art" style="--art-x: 33.3333%; --art-y: 66.6667%" aria-hidden="true"></span>支线与探索<span id="qb-side-count" class="qb-tab-count"></span></button>
+            </nav>
+            <section class="qb-browser" aria-label="冒险任务列表">
+              <div class="qb-list-head">
+                <strong id="qb-list-title"></strong>
+                <span id="qb-stats" class="qb-stats"></span>
+              </div>
+              <div id="qb-list" class="qb-list" aria-label="任务列表"></div>
+            </section>
+            <article id="qb-detail" class="qb-detail" aria-labelledby="qb-detail-title">
+              <button id="qb-back" class="qb-back" type="button"><span class="action-art" style="--art-x: 100%; --art-y: 66.6667%" aria-hidden="true"></span>任务列表</button>
+              <div class="qb-detail-scroll">
+                <div id="qb-gallery" class="qb-gallery" role="group" aria-label="任务插图轮播">
+                  <img id="qb-art" class="qb-art" alt="" decoding="async" draggable="false" />
+                  <div class="qb-hero-caption">
+                    <span id="qb-detail-state" class="qb-detail-state"></span>
+                    <h3 id="qb-detail-title"></h3>
+                  </div>
+                  <div id="qb-gallery-controls" class="qb-gallery-controls">
+                    <button id="qb-prev" class="qb-gallery-arrow action-art" style="--art-x: 100%; --art-y: 66.6667%" type="button" aria-label="上一张"></button>
+                    <div id="qb-gallery-dots" class="qb-gallery-dots"></div>
+                    <button id="qb-next" class="qb-gallery-arrow action-art" style="--art-x: 0%; --art-y: 100%" type="button" aria-label="下一张"></button>
+                    <span id="qb-image-count" class="qb-image-count" aria-live="polite"></span>
+                  </div>
+                </div>
+                <div class="qb-objective">
+                  <div class="qb-objective-head">
+                    <h4>任务目标</h4>
+                    <span id="qb-progress" class="qb-progress"></span>
+                  </div>
+                  <div id="qb-progressbar" class="qb-progressbar" role="progressbar" aria-label="任务进度"><span></span></div>
+                  <p id="qb-description" class="qb-description"></p>
+                </div>
+              </div>
+              <footer class="qb-detail-foot">
+                <div class="qb-rewards"><h4>任务奖励</h4><div id="qb-reward"></div></div>
+                <button id="qb-track" class="qb-track-btn" type="button"><span id="qb-track-label"></span><span class="action-art" style="--art-x: 0%; --art-y: 100%" aria-hidden="true"></span></button>
+              </footer>
+            </article>
           </div>
-          <div id="qb-stats" class="qb-stats"></div>
-          <div class="qb-tabs">
-            <button id="tab-qb-main" class="qb-tab active" type="button">主线任务</button>
-            <button id="tab-qb-side" class="qb-tab" type="button">支线与探索</button>
-          </div>
-          <div id="qb-list" class="qb-list"></div>
         </div>
       </div>
 
@@ -373,7 +432,7 @@
             <div class="atlas-header-right">
               <div class="atlas-stats">
                 <span class="atlas-stat-pill">
-                  <img src="./ui/icon_star.png" alt="" />
+                  <span class="utility-art inv-icon" data-art="star" aria-hidden="true"></span>
                   <b id="map-stat-shards">0/12</b>
                   <span class="atlas-stat-lbl">星辉</span>
                 </span>
@@ -383,7 +442,7 @@
                 </span>
               </div>
               <button id="btn-close-map" class="atlas-close-btn" type="button" aria-label="关闭地图">
-                <span class="atlas-close-x">✕</span>
+                <span class="action-art atlas-close-x" style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span>
                 <span class="atlas-close-txt">关闭</span>
               </button>
             </div>
@@ -407,6 +466,10 @@
               <div class="fast-travel-list" id="fast-travel-list"></div>
             </aside>
           </div>
+          <div class="atlas-footer">
+            <span class="atlas-footer-hint">✦ 星象机关 · 拨动日晷即可轮转城邦昼夜</span>
+            <button id="btn-open-sundial" class="atlas-sundial-btn" type="button">✦ 拨动星辰时钟</button>
+          </div>
         </div>
       </div>
 
@@ -427,11 +490,14 @@
       </div>
 
       <!-- 7. Wish Cards Modal -->
-      <div id="wish-modal" class="modal-overlay hidden">
-        <div class="modal-card">
-          <p class="modal-eyebrow">✦ 星夜灯神已苏醒</p>
-          <h2 class="modal-title">“主人，你想要什么礼物？”</h2>
-          <div id="wish-cards-grid" class="wish-grid"></div>
+      <div id="wish-modal" class="modal-overlay dialogue-modal hidden" role="dialog" aria-modal="true" aria-labelledby="wish-dialogue-title">
+        <div class="dialogue-modal-shell">
+          <span class="dialogue-portrait dialogue-portrait-floating" style="--portrait-position: 33.333% 0%" aria-hidden="true"></span>
+          <div class="modal-card">
+            <p class="modal-eyebrow">✦ 星夜灯神已苏醒</p>
+            <h2 id="wish-dialogue-title" class="modal-title">“主人，你想要什么礼物？”</h2>
+            <div id="wish-cards-grid" class="wish-grid"></div>
+          </div>
         </div>
       </div>
 
@@ -467,20 +533,78 @@
       </div>
 
       <!-- 9. Finale Wish & Postcard Modal -->
-      <div id="finale-modal" class="modal-overlay hidden">
-        <div class="modal-card finale-card">
-          <p class="modal-eyebrow">✦ 终章 · 云海破晓</p>
-          <h2 id="finale-title" class="modal-title">许下最后一个愿望</h2>
-          <p id="finale-desc" class="finale-desc">
-            晨曦洒满重生后的白玉王宫与星海，灯神腕间的金色枷锁在微光中闪烁。
-          </p>
-          <div id="finale-choices" class="wish-grid two-col"></div>
-          <div id="finale-actions" class="finale-actions hidden">
-            <button id="btn-save-postcard" class="btn-primary">✦ 生成并保存纪念明信片</button>
-            <button id="btn-replay" class="btn-secondary">继续自由漫游</button>
+      <div id="finale-modal" class="modal-overlay dialogue-modal hidden" role="dialog" aria-modal="true" aria-labelledby="finale-title">
+        <div class="dialogue-modal-shell">
+          <span class="dialogue-portrait dialogue-portrait-floating" style="--portrait-position: 66.667% 0%" aria-hidden="true"></span>
+          <div class="modal-card finale-card">
+            <h2 id="finale-title" class="modal-title">最后一愿？</h2>
+            <div id="finale-choices" class="wish-grid"></div>
+            <p id="finale-note" class="finale-desc hidden" role="status"></p>
+            <div id="finale-actions" class="finale-actions hidden">
+              <button id="btn-save-postcard" class="btn-primary">✦ 生成并保存纪念明信片</button>
+              <button id="btn-replay" class="btn-secondary">继续自由漫游</button>
+            </div>
           </div>
         </div>
       </div>
+
+      <!-- 11. Star Dial Day / Night Modal (m8_day_night) -->
+      <div id="sundial-modal" class="modal-overlay sundial-overlay hidden">
+        <div class="modal-card sundial-card" role="dialog" aria-modal="true" aria-labelledby="sundial-title">
+          <button id="btn-close-sundial" class="modal-close-x" type="button" aria-label="关闭日晷面板"><span class="action-art " style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span></button>
+          <p class="modal-eyebrow">✦ 星象日晷 · 拨动星辰时钟</p>
+          <div class="sundial-head">
+            <h2 id="sundial-title" class="modal-title">拨动星辰时钟</h2>
+            <span id="sundial-current" class="sundial-current">当前：白昼 10:00</span>
+          </div>
+          <p class="finale-desc">转动青铜十二星宫指针，让阿格拉巴在白昼市集与星夜潜行之间轮转。</p>
+          <div id="sundial-grid" class="sundial-grid"></div>
+          <div class="finale-actions">
+            <button id="btn-close-sundial-foot" class="btn-secondary" type="button">✦ 暂不拨动</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 12. Starry Fate Tree Checkpoint Modal -->
+      <div id="fate-tree-modal" class="modal-overlay fate-overlay hidden">
+        <div class="modal-card fate-tree-card" role="dialog" aria-modal="true" aria-labelledby="fate-title">
+          <button id="btn-close-fate-tree" class="modal-close-x" type="button" aria-label="关闭命运树"><span class="action-art " style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span></button>
+          <p class="modal-eyebrow">✦ 星夜命运树 · 检查点回溯</p>
+          <div class="fate-head">
+            <h2 id="fate-title" class="modal-title">星夜命运树</h2>
+            <span id="fate-stage-label" class="fate-stage-label">第一境 · 暮色集市</span>
+          </div>
+          <div class="fate-progress-row">
+            <div class="fate-progress-track"><div id="fate-progress-fill" class="fate-progress-fill"></div></div>
+            <span id="fate-stage-count" class="fate-stage-count">0 / 12</span>
+          </div>
+          <p class="finale-desc">三个关键命运节点皆可无损重玩：保留全部收集物与金币，只回溯剧情分支。</p>
+          <div id="fate-nodes" class="fate-nodes"></div>
+          <div class="finale-actions">
+            <button id="btn-fate-gallery" class="btn-primary" type="button">✦ 打开明信片图鉴</button>
+            <button id="btn-close-fate-tree-foot" class="btn-secondary" type="button">✕ 关闭</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 13. Travel Postcard Gallery Modal (8 postcards) -->
+      <div id="postcard-gallery-modal" class="modal-overlay gallery-overlay hidden">
+        <div class="modal-card postcard-gallery-card" role="dialog" aria-modal="true" aria-labelledby="gallery-title">
+          <button id="btn-close-gallery" class="modal-close-x" type="button" aria-label="关闭明信片图鉴"><span class="action-art " style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span></button>
+          <p class="modal-eyebrow">✦ 旅途明信片 · 8 张</p>
+          <div class="gallery-head">
+            <h2 id="gallery-title" class="modal-title">旅途明信片图鉴</h2>
+            <span id="gallery-count" class="gallery-count">0 / 8</span>
+          </div>
+          <div id="postcard-grid" class="postcard-gallery-grid"></div>
+          <div class="finale-actions">
+            <button id="btn-close-gallery-foot" class="btn-secondary" type="button">✕ 关闭</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 14. Lightweight toast banners -->
+      <div id="toast-layer" class="toast-layer" aria-live="polite" aria-atomic="false"></div>
 
       <!-- 10. Portrait Fullscreen-Landscape Recommendation Modal -->
       <div
@@ -491,7 +615,7 @@
         aria-labelledby="portrait-tip-title"
       >
         <div class="modal-card portrait-tip-card">
-          <button id="btn-portrait-close" class="portrait-tip-close" type="button" aria-label="关闭提示">✕</button>
+          <button id="btn-portrait-close" class="portrait-tip-close" type="button" aria-label="关闭提示"><span class="action-art" style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span></button>
           <div class="portrait-tip-art">
             <img src="./ui/btn_landscape.png" alt="" draggable="false" />
             <img src="./ui/btn_fullscreen.png" alt="" draggable="false" />

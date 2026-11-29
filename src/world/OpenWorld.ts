@@ -1,3 +1,4 @@
+import { citizenSpeakers } from '../core/dialoguePortraits';
 import * as THREE from 'three';
 import { animateCharacter, type AnimState } from '../core/animator';
 import {
@@ -9,7 +10,7 @@ import {
   createMagicRingMesh,
   createOilLampMesh
 } from '../core/builders';
-import { loadEnvModel, loadModelOrFallback } from '../core/modelLoader';
+import { getMissingAssets, loadEnvModel, loadModelOrFallback, loadTerrainTile } from '../core/modelLoader';
 import {
   createCharacterBody,
   resolveHorizontalCollisions,
@@ -18,24 +19,52 @@ import {
   type ColliderBox,
   type PhysicsWorld
 } from '../core/physics';
-import { clearSaveData, loadSaveData, writeSaveData } from '../core/saveSystem';
+import { STORY_STAGE, clearSaveData, loadSaveData, writeSaveData } from '../core/saveSystem';
 import {
   createCarvedStonePBR,
   createCarvedWoodPBR,
   createCaveStonePBR,
   createCobblestonePBR,
-  createDesertSandPBR,
   createGoldTreasurePBR,
   createMarbleTilePBR,
   createSandstoneWallPBR
 } from '../core/textures';
-import type { ChapterId, ChapterContext, OpenWorldController, QuestInfo, WishCardOption } from '../core/types';
+import type {
+  ChapterId,
+  ChapterContext,
+  FateNode,
+  GameUI,
+  OpenWorldController,
+  PostcardInfo,
+  QuestInfo,
+  WishCardOption
+} from '../core/types';
 import { createContactShadow, disposeSceneResources } from '../chapters/common';
 import { CombatSystem, type EnemyArchetype } from './CombatSystem';
-import type { WorldPin } from './Minimap';
 import { SkyAndAtmosphere, type TimeMood } from './SkyAndAtmosphere';
+import { GroundHeightField } from './GroundHeightField';
+import { buildExpansionRegion, type ExpansionRegionId, type RegionDeps } from './Regions';
+import {
+  CANYON_ANCHOR,
+  HARBOR_ANCHOR,
+  ROYAL_DATE_RINGS,
+  RUINS_ANCHOR,
+  SKY_ISLES,
+  TERRAIN_TILES,
+  WORLD_BOUND,
+  WORLD_PINS,
+  analyticGroundY,
+  createFallbackTerrain
+} from './WorldTerrain';
 
-const WORLD_BOUND = 110;
+export { WORLD_PINS };
+export { WORLD_BOUND };
+
+/**
+ * The active baked height field for the running world (set during createOpenWorld).
+ * Module-level so combat/NPC helpers can sample the same art-driven surface.
+ */
+let activeHeightField: GroundHeightField | null = null;
 
 interface InteractTarget {
   id: string;
@@ -51,6 +80,8 @@ interface ShardItem {
   x: number;
   z: number;
   yOffset: number;
+  /** Sky-island shards use an absolute Y instead of ground + offset */
+  absoluteY?: boolean;
   collected: boolean;
   mesh: THREE.Mesh;
 }
@@ -71,117 +102,14 @@ interface WanderingCitizen {
   behaviorTimer: number;
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
 /**
- * Computes seamless continuous terrain & architectural ramp height across the 240m x 240m open world.
+ * Runtime ground height. Once sculpted terrain GLBs stream in, the baked
+ * height field answers from real mesh surfaces (bilinear); before that it
+ * gracefully falls back to the analytic dune/ramp profile.
  */
 export function getWorldGroundY(x: number, z: number): number {
-  const distPlaza = Math.hypot(x, z);
-  let y = 0;
-
-  // Rolling golden desert dunes outside paved plazas
-  const duneMask = smoothstep(28, 52, distPlaza);
-  if (duneMask > 0.001) {
-    const d1 = Math.sin(x * 0.065) * Math.cos(z * 0.058) * 1.15;
-    const d2 = Math.sin((x + z) * 0.042 + 1.1) * 0.85;
-    y += (d1 + d2) * duneMask;
-  }
-
-  // Oasis gentle basin depression around (42, 18)
-  const distOasis = Math.hypot(x - 42, z - 18);
-  if (distOasis < 16) {
-    const basin = 1 - smoothstep(6, 16, distOasis);
-    y = y * (1 - basin) + -0.45 * basin;
-  }
-
-  // Flat paved Eastern Cave entrance + interior cavern vault (x: 52..100, z: -28..-4)
-  if (x >= 50 && x <= 104 && z >= -30 && z <= -2) {
-    const inVault = smoothstep(50, 58, x) * (1 - smoothstep(2, 12, Math.abs(z + 16) - 6));
-    y = y * (1 - inVault) + 0.06 * inVault;
-    // Walkable 3-tier circular mirror & lamp dais centered at (83, -16) inside Lion Cave
-    const distDais = Math.hypot(x - 83, z + 16);
-    if (distDais <= 2.6) {
-      y = Math.max(y, 0.78);
-    } else if (distDais <= 4.35) {
-      const daisClimb = 1 - (distDais - 2.6) / 1.75;
-      y = Math.max(y, 0.06 + daisClimb * 0.72);
-    }
-  }
-
-  // Western Old Town Rooftop Terrace (-48, -10) at y = 3.2m + eastern sandstone ramp
-  if (x <= -22 && x >= -64 && z >= -24 && z <= 4) {
-    const sideMask = 1 - smoothstep(8, 13, Math.abs(z + 10));
-    if (x <= -36 && x >= -60 && Math.abs(z + 10) <= 12) {
-      y = Math.max(y, 3.2);
-    } else if (x > -36 && x <= -23 && sideMask > 0) {
-      const rampT = Math.max(0, Math.min(1, (-23 - x) / 13));
-      y = Math.max(y, rampT * 3.2 * sideMask);
-    }
-  }
-
-  // Northern Marble Palace Courtyard (0, -68) at y = 2.8m + grand southern stepped ramp (18m wide stairs)
-  if (Math.abs(x) <= 25 && z <= -35 && z >= -89) {
-    if (z <= -49 && z >= -86 && Math.abs(x) <= 23) {
-      y = Math.max(y, 2.8);
-    } else if (z > -49 && z <= -36 && Math.abs(x) <= 9.0) {
-      const rampT = Math.max(0, Math.min(1, (-36 - z) / 13));
-      y = Math.max(y, rampT * 2.8);
-    }
-  }
-
-  return y;
+  return activeHeightField ? activeHeightField.getY(x, z) : analyticGroundY(x, z);
 }
-
-export const WORLD_PINS: WorldPin[] = [
-  {
-    id: 'bazaar',
-    label: '集市喷泉',
-    sublabel: '繁华中心 · 香料集市',
-    tag: '城邦中心',
-    image: './scenes/scene_ch1_dusk_bazaar.jpg',
-    x: 0,
-    z: 8,
-    y: 0,
-    color: '#f4b942'
-  },
-  {
-    id: 'cave',
-    label: '奇迹狮窟',
-    sublabel: '东方秘境 · 神灯双线',
-    tag: '双线试炼',
-    image: './scenes/scene_ch2_treasure_cave.jpg',
-    x: 54,
-    z: -16,
-    y: 0.1,
-    color: '#39d1b4'
-  },
-  {
-    id: 'terrace',
-    label: '月光露台',
-    sublabel: '西城高台 · 灯神圣坛',
-    tag: '星夜高台',
-    image: './scenes/scene_ch3_rooftop_genie.jpg',
-    x: -46,
-    z: -4,
-    y: 3.3,
-    color: '#6ea8ff'
-  },
-  {
-    id: 'palace',
-    label: '白玉王宫',
-    sublabel: '北境宫殿 · 破晓云海',
-    tag: '王室圣殿',
-    image: './scenes/scene_ch4a_sunset_palace.jpg',
-    x: 0,
-    z: -56,
-    y: 2.9,
-    color: '#f78fb3'
-  }
-];
 
 function createFallbackFountain(): THREE.Group {
   const g = new THREE.Group();
@@ -289,54 +217,64 @@ export async function createOpenWorld(
 
   const skyAtmo = new SkyAndAtmosphere(scene, sun, hemi, fog);
 
-  // --- 1. CONTINUOUS SCULPTED 240m x 240m OPEN-WORLD TERRAIN ---
-  const sandPBR = createDesertSandPBR(30, 30);
-  const terrainGeo = new THREE.PlaneGeometry(240, 240, 112, 112);
-  terrainGeo.rotateX(-Math.PI / 2);
-  const tPos = terrainGeo.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(tPos.count * 3);
-  const colSand = new THREE.Color(0xf4d2a6);
-  const colOasis = new THREE.Color(0x6da654);
-  const colCave = new THREE.Color(0x5a6594);
+  // --- 1. ART-DRIVEN TERRAIN + BAKED HEIGHT FIELD (420m x 420m) ---
+  const colliders: ColliderBox[] = [];
+  const circles: CircleCollider[] = [];
 
-  for (let i = 0; i < tPos.count; i++) {
-    const x = tPos.getX(i);
-    const z = tPos.getZ(i);
-    let y = getWorldGroundY(x, z);
-    // Sink underlying desert terrain vertices slightly beneath flat stone/marble plazas to eliminate z-fighting
-    const inPlaza = Math.hypot(x, z) < 26.5;
-    const inTerrace = x <= -36.5 && x >= -59.5 && z >= -21.5 && z <= 1.5;
-    const inPalace = Math.abs(x) <= 22.5 && z <= -49.5 && z >= -85.5;
-    if (inPlaza || inTerrace || inPalace) {
-      y -= 0.45;
+  // Raycast-baked walkable surface: analytic profile first, sculpted GLB tiles override it.
+  const heightField = new GroundHeightField({
+    minX: -WORLD_BOUND,
+    maxX: WORLD_BOUND,
+    minZ: -WORLD_BOUND,
+    maxZ: WORLD_BOUND,
+    cellSize: 1,
+    analytic: analyticGroundY,
+    maxLayers: 3,
+    sampleTopY: 120
+  });
+  activeHeightField = heightField;
+  heightField.registerPlatform(-29, 29, -29, 29, 0);
+
+  // Low-poly fallback shell (single draw call) replaced visually by terrain_*.glb tiles.
+  const fallbackTerrain = createFallbackTerrain();
+  scene.add(fallbackTerrain);
+
+  let heightBakeTimer: number | null = null;
+  const scheduleHeightBake = (): void => {
+    if (heightBakeTimer !== null) window.clearTimeout(heightBakeTimer);
+    heightBakeTimer = window.setTimeout(() => {
+      heightBakeTimer = null;
+      void heightField.bakeAsync();
+    }, 700);
+  };
+
+  const terrainArtGroup = new THREE.Group();
+  terrainArtGroup.name = 'terrain_art_tiles';
+  scene.add(terrainArtGroup);
+  void (async () => {
+    let loadedTiles = 0;
+    await Promise.all(
+      TERRAIN_TILES.map(async (tile) => {
+        const { root, usedGlb } = await loadTerrainTile(tile.name, tile.size, tile.size, () => new THREE.Group());
+        if (!usedGlb) return;
+        root.position.set(tile.x, analyticGroundY(tile.x, tile.z) - 0.03, tile.z);
+        root.rotation.y = tile.rotY;
+        terrainArtGroup.add(root);
+        heightField.addGroundRoot(root);
+        loadedTiles += 1;
+      })
+    );
+    if (loadedTiles > 0) {
+      // Sculpted tiles sit on top of the fallback shell: drop it to avoid z-fighting.
+      fallbackTerrain.position.y = -0.4;
+      scheduleHeightBake();
     }
-    tPos.setY(i, y);
+  })();
 
-    const dOasis = Math.hypot(x - 42, z - 18);
-    const oasisMix = 1 - smoothstep(10, 21, dOasis);
-    const caveMix = x > 60 && Math.abs(z + 16) < 15 ? smoothstep(60, 72, x) : 0;
-
-    const c = colSand.clone().lerp(colOasis, oasisMix * 0.85).lerp(colCave, caveMix);
-    colors[i * 3] = c.r;
-    colors[i * 3 + 1] = c.g;
-    colors[i * 3 + 2] = c.b;
+  /** Convex story-prop collider in world space. */
+  function pushStoryBoxCollider(x: number, z: number, halfX: number, halfZ: number, maxY: number, minY?: number): void {
+    colliders.push({ minX: x - halfX, maxX: x + halfX, minZ: z - halfZ, maxZ: z + halfZ, maxY, minY });
   }
-  terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  terrainGeo.computeVertexNormals();
-
-  const terrainMesh = new THREE.Mesh(
-    terrainGeo,
-    new THREE.MeshStandardMaterial({
-      map: sandPBR.map,
-      bumpMap: sandPBR.bumpMap,
-      bumpScale: 0.08,
-      roughnessMap: sandPBR.roughnessMap,
-      roughness: 0.88,
-      vertexColors: true
-    })
-  );
-  terrainMesh.receiveShadow = true;
-  scene.add(terrainMesh);
 
   // --- 2. ARCHITECTURAL PAVED PLAZAS, TERRACES & RAMPS ---
   const cobblePBR = createCobblestonePBR(11, 11);
@@ -729,9 +667,6 @@ export async function createOpenWorld(
   scene.add(caveGodRay);
 
   // Hollow Palace & Bazaar Arches with world-space stone pier colliders (doorway center stays passable)
-  const colliders: ColliderBox[] = [];
-  const circles: CircleCollider[] = [];
-
   function addObjectBoxCollider(obj: THREE.Object3D, inset = 0.25, padY = 0.35): void {
     obj.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(obj);
@@ -853,6 +788,15 @@ export async function createOpenWorld(
     )
   ]);
   carpetTex = loadedCarpetTex;
+  const motionMode = new URLSearchParams(location.search).get('motion');
+  const comparisonMode = motionMode === 'preview' || motionMode === 'legacy';
+  const heroMotion = motionMode === 'legacy'
+    ? undefined
+    : await import('../core/aladdinMotion').then(({ AladdinMotion }) => AladdinMotion.create(aladdin)).catch((error) => {
+        console.warn('Could not load Aladdin motion clips', error);
+        return undefined;
+      });
+  aladdin.userData.heroMotion = heroMotion;
 
   // Stable placeholder roots for Stage-2 heroes, NPCs & key props (interactions/animations valid on frame 1)
   const princess = createAladdinMesh(false);
@@ -878,6 +822,9 @@ export async function createOpenWorld(
   }
 
   type NpcPropKind = 'lute' | 'carpet' | 'staff' | 'astrolabe' | 'basket' | 'lantern' | 'jug' | 'scroll';
+  const propHandHeight: Record<NpcPropKind, number> = {
+    lute: 0.19, carpet: 0.04, staff: 0.92, astrolabe: 0, basket: 0.13, lantern: 0.14, jug: 0.12, scroll: 0.03
+  };
 
   function createNpcAccessory(kind: NpcPropKind): THREE.Object3D {
     const g = new THREE.Group();
@@ -890,47 +837,45 @@ export async function createOpenWorld(
       const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 0.42, 6), woodM);
       neck.position.y = 0.28;
       g.add(body, neck);
-      g.position.set(0.24, 0.96, 0.22);
       g.rotation.z = 0.45;
     } else if (kind === 'carpet') {
       const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.75, 10), clothM);
       roll.rotation.z = Math.PI * 0.35;
       g.add(roll);
-      g.position.set(-0.28, 1.02, 0.12);
     } else if (kind === 'staff') {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 1.78, 8), woodM);
       pole.position.y = 0.89;
       const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.075, 0), new THREE.MeshBasicMaterial({ color: 0x5effe4 }));
       orb.position.y = 1.82;
       g.add(pole, orb);
-      g.position.set(0.32, 0, 0.18);
     } else if (kind === 'astrolabe') {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.018, 6, 16), goldM);
       const inner = new THREE.Mesh(new THREE.OctahedronGeometry(0.06, 0), new THREE.MeshBasicMaterial({ color: 0xffd77d }));
       g.add(ring, inner);
-      g.position.set(0.28, 1.08, 0.22);
     } else if (kind === 'basket') {
       const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.11, 0.16, 10), woodM);
       const spice = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.09, 10), new THREE.MeshStandardMaterial({ color: 0xd94e28, roughness: 0.7 }));
       spice.position.y = 0.1;
       g.add(bowl, spice);
-      g.position.set(0.26, 0.98, 0.24);
     } else if (kind === 'lantern') {
-      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.18, 6), goldM);
-      const core = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffcf64 }));
-      g.add(lamp, core);
-      g.position.set(0.28, 0.95, 0.24);
+      const cap = new THREE.CylinderGeometry(0.048, 0.05, 0.022, 8);
+      const top = new THREE.Mesh(cap, goldM);
+      top.position.y = 0.06;
+      const base = new THREE.Mesh(cap, goldM);
+      base.position.y = -0.06;
+      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.006, 6, 12), goldM);
+      handle.position.y = 0.101;
+      const core = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.038, 0.1, 8), new THREE.MeshBasicMaterial({ color: 0xffcf64 }));
+      g.add(top, base, handle, core);
     } else if (kind === 'jug') {
       const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 0.28, 10), new THREE.MeshStandardMaterial({ color: 0xc26d3d, roughness: 0.65 }));
       g.add(pot);
-      g.position.set(-0.26, 0.98, 0.18);
     } else {
       const scroll = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.34, 8), new THREE.MeshStandardMaterial({ color: 0xf4e3b8, roughness: 0.7 }));
       scroll.rotation.x = Math.PI * 0.35;
       g.add(scroll);
-      g.position.set(0.26, 1.0, 0.2);
     }
-    return markShadowKeep(g);
+    return g;
   }
 
   function stylizeNpcInstance(holder: THREE.Group, tintHex: number, propKind?: NpcPropKind): void {
@@ -944,14 +889,31 @@ export async function createOpenWorld(
       }
     });
     if (propKind && !holder.userData.propAdded) {
-      holder.userData.propAdded = true;
-      holder.add(createNpcAccessory(propKind));
+      const handName = propKind === 'jug' || propKind === 'carpet' ? 'L_Hand' : 'R_Hand';
+      const hand = holder.userData.rig?.bones[handName] as THREE.Object3D | undefined;
+      if (hand) {
+        const prop = createNpcAccessory(propKind);
+        holder.userData.propAdded = true;
+        holder.userData.heldProp = { object: prop, hand, gripHeight: propHandHeight[propKind] };
+        holder.add(prop);
+        updateNpcAccessory(holder);
+      }
     }
+  }
+
+  function updateNpcAccessory(holder: THREE.Group): void {
+    const held = holder.userData.heldProp as { object: THREE.Object3D; hand: THREE.Object3D; gripHeight: number } | undefined;
+    if (!held) return;
+    held.hand.getWorldPosition(held.object.position);
+    holder.worldToLocal(held.object.position);
+    held.object.position.y -= held.gripHeight;
   }
 
   function swapLoadedModelIntoHolder(holder: THREE.Group, loaded: THREE.Group): void {
     const kept = holder.children.filter((ch) => ch.userData.keepOnSwap);
     holder.clear();
+    delete holder.userData.heldProp;
+    delete holder.userData.propAdded;
     for (const k of kept) {
       holder.add(k);
     }
@@ -962,6 +924,8 @@ export async function createOpenWorld(
     holder.userData.innerModel = loaded.userData.innerModel;
     holder.userData.isRigged = loaded.userData.isRigged;
     holder.userData.rig = loaded.userData.rig;
+    holder.userData.npcMotion = loaded.userData.npcMotion;
+    holder.userData.originalSkin = loaded.userData.originalSkin;
     holder.userData.mixer = loaded.userData.mixer;
     holder.userData.actions = loaded.userData.actions;
   }
@@ -1382,8 +1346,8 @@ export async function createOpenWorld(
     circles.push(cc);
   }
 
-  // --- 5. COLLECTIBLES: 12 STAR SHARDS + 6 SKY FLIGHT RINGS ---
-  const shardCoords: Array<[number, number, number]> = [
+  // --- 5. COLLECTIBLES: 24 STAR SHARDS + 6 SKY FLIGHT RINGS ---
+  const shardCoords: Array<[number, number, number, boolean?]> = [
     [0, 5.5, 1.4],
     [-11, 6.2, 1.4],
     [13, 12, 1.4],
@@ -1395,7 +1359,23 @@ export async function createOpenWorld(
     [-53, -15, 1.4],
     [-8, -56, 1.4],
     [10, -64, 1.4],
-    [0, -76, 1.4]
+    [0, -76, 1.4],
+    // 新月商港
+    [0, 104, 1.4],
+    [24, 108, 1.4],
+    [-28, 100, 1.4],
+    // 枯骨峡谷
+    [-96, 78, 1.4],
+    [-70, 60, 1.4],
+    [-122, 96, 1.4],
+    // 古城星象遗迹
+    [-105, -80, 1.4],
+    [-88, -100, 1.4],
+    [-124, -64, 1.4],
+    // 云海浮岛（绝对高度）
+    [-24, 34, 25.4, true],
+    [8, 50, 31.4, true],
+    [-48, 24, 37.4, true]
   ];
   const shardGeo = new THREE.OctahedronGeometry(0.45, 0);
   const shardMat = new THREE.MeshStandardMaterial({
@@ -1405,11 +1385,11 @@ export async function createOpenWorld(
     metalness: 0.4,
     roughness: 0.2
   });
-  const shards: ShardItem[] = shardCoords.map(([sx, sz, yo]) => {
+  const shards: ShardItem[] = shardCoords.map(([sx, sz, yo, absY]) => {
     const m = new THREE.Mesh(shardGeo, shardMat);
-    m.position.set(sx, getWorldGroundY(sx, sz) + yo, sz);
+    m.position.set(sx, absY ? yo : getWorldGroundY(sx, sz) + yo, sz);
     scene.add(m);
-    return { x: sx, z: sz, yOffset: yo, collected: false, mesh: m };
+    return { x: sx, z: sz, yOffset: yo, absoluteY: absY, collected: false, mesh: m };
   });
 
   const ringCoords: Array<[number, number, number, number]> = [
@@ -1435,6 +1415,339 @@ export async function createOpenWorld(
     m.rotation.y = rot;
     scene.add(m);
     return { pos: new THREE.Vector3(rx, ry, rz), cleared: false, mesh: m };
+  });
+
+
+  // --- 5b. EXPANSION REGIONS (zone streamed) + 12-STEP STORY PROPS ---
+  const loadedRegions = new Set<ExpansionRegionId>();
+  let regionBakeQueued = false;
+  const regionGroups = new Map<ExpansionRegionId, THREE.Group>();
+  const regionDeps: RegionDeps = {
+    heightField,
+    colliders,
+    circles,
+    windTargets: skyAtmo.windTargets,
+    makeWater: (radius: number) => skyAtmo.createOasisWaterSystem(radius),
+    registerLantern: (light, base) => skyAtmo.registerLanternLight(light, base)
+  };
+
+  function ensureRegionLoaded(id: ExpansionRegionId): void {
+    if (loadedRegions.has(id)) return;
+    loadedRegions.add(id);
+    try {
+      const group = buildExpansionRegion(id, regionDeps);
+      scene.add(group);
+      regionGroups.set(id, group);
+      heightField.addGroundRoot(group);
+      scheduleHeightBake();
+    } catch (err) {
+      console.warn(`[region] ${id} build failed`, err);
+    }
+  }
+
+  // --- A. 王宫南阳台（m6 公主初遇 / 双人夜游起点） ---
+  const balcony = new THREE.Group();
+  balcony.position.set(12, 5.9, -55);
+  const balconyDeck = new THREE.Mesh(new THREE.BoxGeometry(11, 0.45, 8), marbleMat);
+  balconyDeck.position.y = 0.22;
+  balconyDeck.castShadow = true;
+  balconyDeck.receiveShadow = true;
+  balcony.add(balconyDeck);
+  for (const [bx, bz, bw, bd] of [
+    [0, -3.8, 11, 0.4],
+    [-5.3, 0, 0.4, 8],
+    [5.3, 0, 0.4, 8]
+  ] as Array<[number, number, number, number]>) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.9, bd), marbleMat);
+    rail.position.set(bx, 0.9, bz);
+    rail.castShadow = true;
+    balcony.add(rail);
+  }
+  for (const cx of [-4.4, 4.4]) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.34, 3.2, 10), marbleMat);
+    col.position.set(cx, 2.0, -3.4);
+    col.castShadow = true;
+    balcony.add(col);
+  }
+  const balconyCanopy = new THREE.Mesh(new THREE.ConeGeometry(3.2, 1.5, 8), marbleMat);
+  balconyCanopy.position.set(0, 4.3, -3.4);
+  balconyCanopy.castShadow = true;
+  balcony.add(balconyCanopy);
+  scene.add(balcony);
+  heightField.registerPlatform(6.5, 17.5, -59, -51, 6.35);
+  void loadEnvModel('palace_balcony_pavilion', 7, () => new THREE.Group(), Math.PI).then((art) => {
+    if (!art.userData.isCustomGlb) return;
+    balcony.clear();
+    art.position.set(12, 6.1, -55);
+    scene.add(art);
+    heightField.addGroundRoot(art);
+    scheduleHeightBake();
+  });
+  circles.push({ x: 12, z: -58, radius: 0.3, maxY: 8 });
+
+  // --- B. 集市北口：假铜灯推车 + 紫色魔晶碎屑（m7 失窃调查） ---
+  const cartHolder = new THREE.Group();
+  cartHolder.position.set(4, getWorldGroundY(4, -8), -8);
+  cartHolder.rotation.y = -0.5;
+  cartHolder.visible = false;
+  const cartFallback = new THREE.Group();
+  {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.9, 1.3), new THREE.MeshStandardMaterial({ map: createCarvedWoodPBR(2, 2).map, roughness: 0.8 }));
+    box.position.y = 1.0;
+    box.castShadow = true;
+    cartFallback.add(box);
+    for (const wx of [-0.8, 0.8]) {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.16, 12), new THREE.MeshStandardMaterial({ color: 0x5a3a22, roughness: 0.9 }));
+      wheel.rotation.z = Math.PI * 0.5;
+      wheel.position.set(wx, 0.55, 0.1);
+      cartFallback.add(wheel);
+    }
+    const brass = new THREE.MeshStandardMaterial({ color: 0xd9a441, metalness: 0.8, roughness: 0.28 });
+    for (let i = 0; i < 10; i++) {
+      const lamp = new THREE.Group();
+      lamp.add(new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), brass));
+      const spout = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.22, 6), brass);
+      spout.rotation.z = Math.PI * 0.5;
+      spout.position.x = 0.18;
+      lamp.add(spout);
+      lamp.position.set(-0.9 + (i % 5) * 0.45, 1.5 + Math.floor(i / 5) * 0.42, (i % 2 === 0 ? 0.3 : -0.3));
+      cartFallback.add(lamp);
+    }
+  }
+  cartHolder.add(cartFallback);
+  void loadEnvModel('fake_lamp_cart', 2.2, () => new THREE.Group(), 0).then((art) => {
+    if (!art.userData.isCustomGlb) return;
+    cartHolder.clear();
+    cartHolder.add(art);
+  });
+  scene.add(cartHolder);
+  const cartCrystal = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.22, 0),
+    new THREE.MeshStandardMaterial({ color: 0xc07bff, emissive: 0x7a2bd6, emissiveIntensity: 1.2, roughness: 0.2 })
+  );
+  cartCrystal.position.set(4.6, getWorldGroundY(4, -8) + 0.24, -8.6);
+  cartCrystal.visible = false;
+  scene.add(cartCrystal);
+  pushStoryBoxCollider(4, -8, 1.6, 1.2, getWorldGroundY(4, -8) + 2.6);
+
+  // Purple smoke trail from the cart toward the palace (m7 tracking)
+  const heistTrail = new THREE.Group();
+  const trailMat = new THREE.MeshBasicMaterial({ color: 0x9b5bff, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+  const trailPuffs: THREE.Mesh[] = [];
+  for (let i = 0; i < 34; i++) {
+    const t = i / 33;
+    const puff = new THREE.Mesh(new THREE.CircleGeometry(0.32 + t * 0.4, 10), trailMat);
+    puff.rotation.x = -Math.PI * 0.5;
+    const px = 4 + Math.sin(t * Math.PI * 2.2) * 2.2 + t * 2.5;
+    const pz = -8 - t * 34;
+    puff.position.set(px, getWorldGroundY(px, pz) + 0.12, pz);
+    puff.visible = false;
+    heistTrail.add(puff);
+    trailPuffs.push(puff);
+  }
+  heistTrail.visible = false;
+  scene.add(heistTrail);
+
+  // Purple thunderstorm column above the palace (m7 scene mood)
+  const heistStorm = new THREE.Group();
+  const stormMat = new THREE.MeshBasicMaterial({ color: 0x8f4bff, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
+  const stormColumn = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 7.5, 52, 16, 1, true), stormMat);
+  stormColumn.position.set(0, 28, -70);
+  heistStorm.add(stormColumn);
+  for (let i = 0; i < 5; i++) {
+    const cloud = new THREE.Mesh(new THREE.SphereGeometry(3.6 + i * 0.6, 8, 6), new THREE.MeshBasicMaterial({ color: 0x4a2a7a, transparent: true, opacity: 0.35 }));
+    cloud.position.set(-6 + i * 3, 46 + (i % 2) * 3, -70 + (i % 3) * 2);
+    heistStorm.add(cloud);
+  }
+  heistStorm.visible = false;
+  scene.add(heistStorm);
+
+  // --- C. 枯骨峡谷路障（m2 沙盗封锁） ---
+  const barricadeHolder = new THREE.Group();
+  const barricadeGroundY = getWorldGroundY(CANYON_ANCHOR.barricade.x, CANYON_ANCHOR.barricade.z);
+  barricadeHolder.position.set(CANYON_ANCHOR.barricade.x, barricadeGroundY, CANYON_ANCHOR.barricade.z);
+  barricadeHolder.rotation.y = Math.PI * 0.5;
+  const barricadeFallback = new THREE.Group();
+  {
+    const woodM = new THREE.MeshStandardMaterial({ map: createCarvedWoodPBR(2, 2).map, roughness: 0.85 });
+    for (let i = -3; i <= 3; i++) {
+      const stake = new THREE.Mesh(new THREE.ConeGeometry(0.22, 2.0, 5), woodM);
+      stake.position.set(i * 0.82, 1.0, 0);
+      stake.castShadow = true;
+      barricadeFallback.add(stake);
+    }
+    for (const y of [0.55, 1.35]) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.16, 0.24), woodM);
+      bar.position.set(0, y, 0.1);
+      barricadeFallback.add(bar);
+    }
+  }
+  barricadeHolder.add(barricadeFallback);
+  void loadEnvModel('bandit_barricade', 2.2, () => new THREE.Group(), 0).then((art) => {
+    if (!art.userData.isCustomGlb) return;
+    barricadeHolder.clear();
+    barricadeHolder.add(art);
+  });
+  scene.add(barricadeHolder);
+  const barricadeCollider: ColliderBox = {
+    minX: CANYON_ANCHOR.barricade.x - 1.2,
+    maxX: CANYON_ANCHOR.barricade.x + 1.2,
+    minZ: CANYON_ANCHOR.barricade.z - 3.2,
+    maxZ: CANYON_ANCHOR.barricade.z + 3.2,
+    maxY: barricadeGroundY + 2.4
+  };
+  colliders.push(barricadeCollider);
+
+  // m2 gating: the Lion Cave mouth stays sealed until the trade road is opened.
+  const caveGateCollider: ColliderBox = { minX: 59.5, maxX: 64.6, minZ: -24, maxZ: -8, maxY: 12 };
+  colliders.push(caveGateCollider);
+
+  // --- D. 王宫台阶紫晶封印柱 ×2（m9 秘法强攻路线） ---
+  const barrierPillars: Array<{ group: THREE.Group; crystal: THREE.Mesh; collider: ColliderBox; destroyed: boolean }> = [];
+  for (const px of [-9.5, 9.5]) {
+    const g = new THREE.Group();
+    const gy = getWorldGroundY(px, -50);
+    g.position.set(px, gy, -50);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1.05, 3.4, 10), carvedMat);
+    base.position.y = 1.7;
+    base.castShadow = true;
+    g.add(base);
+    const crystal = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.62, 0),
+      new THREE.MeshStandardMaterial({ color: 0xc58bff, emissive: 0x7a2bd6, emissiveIntensity: 1.4, roughness: 0.18 })
+    );
+    crystal.position.y = 3.9;
+    g.add(crystal);
+    scene.add(g);
+    void loadEnvModel('magic_barrier_pillar', 4.2, () => new THREE.Group(), 0).then((art) => {
+      if (!art.userData.isCustomGlb) return;
+      g.clear();
+      g.add(art);
+      g.add(crystal);
+      crystal.position.y = 3.9;
+    });
+    const collider: ColliderBox = { minX: px - 1.1, maxX: px + 1.1, minZ: -51.2, maxZ: -48.8, maxY: gy + 4.6 };
+    colliders.push(collider);
+    barrierPillars.push({ group: g, crystal, collider, destroyed: false });
+  }
+
+  // --- E. 王宫东偏殿：星光牢笼 + 铜锣 + 安眠茶盘（m10 里应外合） ---
+  const cageGroup = new THREE.Group();
+  cageGroup.position.set(16, 2.8, -68);
+  const cageFrameMat = new THREE.MeshStandardMaterial({ color: 0xe8c264, metalness: 0.85, roughness: 0.22 });
+  for (const [cx, cz] of [[-1.4, -1.4], [1.4, -1.4], [-1.4, 1.4], [1.4, 1.4]] as Array<[number, number]>) {
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 3.4, 6), cageFrameMat);
+    bar.position.set(cx, 1.7, cz);
+    cageGroup.add(bar);
+  }
+  for (const y of [0.12, 3.4]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.0, 0.09, 6, 20), cageFrameMat);
+    ring.rotation.x = Math.PI * 0.5;
+    ring.position.y = y;
+    cageGroup.add(ring);
+  }
+  const cageGlass = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.0, 2.0, 3.3, 6, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xbfe6ff, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false })
+  );
+  cageGlass.position.y = 1.7;
+  cageGroup.add(cageGlass);
+  scene.add(cageGroup);
+  void loadEnvModel('palace_cage_prism', 3.6, () => new THREE.Group(), 0).then((art) => {
+    if (!art.userData.isCustomGlb) return;
+    cageGroup.clear();
+    cageGroup.add(art);
+  });
+  heightField.registerPlatform(14, 18, -70, -66, 2.85);
+  pushStoryBoxCollider(16, -68, 2.1, 2.1, 2.8 + 3.6);
+
+  // Gong (里应外合·声东击西)
+  const gongGroup = new THREE.Group();
+  gongGroup.position.set(22, 2.8, -66);
+  const gongPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 2.4, 6), carvedMat);
+  gongPost.position.y = 1.2;
+  gongGroup.add(gongPost);
+  const gongDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.09, 20), new THREE.MeshStandardMaterial({ color: 0xc98f36, metalness: 0.9, roughness: 0.3 }));
+  gongDisc.rotation.x = Math.PI * 0.5;
+  gongDisc.position.set(0, 2.1, 0.06);
+  gongGroup.add(gongDisc);
+  gongGroup.visible = false;
+  scene.add(gongGroup);
+  pushStoryBoxCollider(22, -66, 1.0, 0.4, 2.8 + 2.6);
+
+  // Tea tray (安眠茶路线)
+  const teaTray = new THREE.Group();
+  teaTray.position.set(13.2, 2.82, -65.6);
+  const tray = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.06, 12), new THREE.MeshStandardMaterial({ color: 0xbfc7d2, metalness: 0.75, roughness: 0.3 }));
+  teaTray.add(tray);
+  const pot = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), new THREE.MeshStandardMaterial({ color: 0x8f6fd6, roughness: 0.45 }));
+  pot.position.set(-0.12, 0.24, 0);
+  teaTray.add(pot);
+  const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.16, 10), new THREE.MeshStandardMaterial({ color: 0xe8e2ff, roughness: 0.5 }));
+  cup.position.set(0.24, 0.12, 0.1);
+  teaTray.add(cup);
+  teaTray.visible = false;
+  scene.add(teaTray);
+  void loadEnvModel('tea_tray_sleeping', 0.5, () => new THREE.Group(), 0).then((art) => {
+    if (!art.userData.isCustomGlb) return;
+    teaTray.clear();
+    teaTray.add(art);
+  });
+
+  // --- F. 圣坛三灯（真灯 + 2 假灯）+ 双折射镜（m11） ---
+  const palaceFakeLamps: THREE.Group[] = [];
+  [0, 2].forEach((idx) => {
+    const g = palaceAltLamps[idx];
+    void loadEnvModel('fake_oil_lamp', 0.5, () => new THREE.Group(), 0).then((art) => {
+      if (!art.userData.isCustomGlb) return;
+      g.clear();
+      g.add(art);
+    });
+    palaceFakeLamps.push(g);
+  });
+  const altarMirror1 = createBronzeMirrorMesh(-9.5, -63.5);
+  const altarMirror2 = createBronzeMirrorMesh(9.5, -63.5);
+
+  // --- G. 双人魔毯夜游 · 5 道金色玫瑰光环（m6） ---
+  const dateRings: Array<{ pos: THREE.Vector3; mesh: THREE.Mesh }> = ROYAL_DATE_RINGS.map((r) => {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(3.6, 0.22, 8, 32),
+      new THREE.MeshStandardMaterial({ color: 0xffc069, emissive: 0xff8a3c, emissiveIntensity: 0.9, roughness: 0.3 })
+    );
+    ring.position.set(r.x, r.y, r.z);
+    ring.rotation.y = r.rotY;
+    ring.visible = false;
+    scene.add(ring);
+    return { pos: new THREE.Vector3(r.x, r.y, r.z), mesh: ring };
+  });
+
+  // --- H. 云海浮岛 · 4 道金环竞速（支线） ---
+  const skyRaceItems: Array<{ pos: THREE.Vector3; mesh: THREE.Mesh; cleared: boolean }> = [
+    [-8, 26, 30, 0.4],
+    [26, 31, 44, 1.1],
+    [-30, 33, 62, -0.5],
+    [-58, 39, 40, 0.2]
+  ].map(([rx, ry, rz, rot]) => {
+    const mesh = new THREE.Mesh(
+      new THREE.TorusGeometry(3.4, 0.18, 8, 30),
+      new THREE.MeshStandardMaterial({ color: 0x7fe6ff, emissive: 0x2ba6c8, emissiveIntensity: 0.8, roughness: 0.3 })
+    );
+    mesh.position.set(rx, ry, rz);
+    mesh.rotation.y = rot;
+    scene.add(mesh);
+    return { pos: new THREE.Vector3(rx, ry, rz), mesh, cleared: false };
+  });
+
+  // --- I. 新月商港老水手（m2 暗号 / m8 皇家腰牌） ---
+  const sailorNpc = createAladdinMesh(false);
+  sailorNpc.position.set(HARBOR_ANCHOR.sailor.x, analyticGroundY(HARBOR_ANCHOR.sailor.x, HARBOR_ANCHOR.sailor.z), HARBOR_ANCHOR.sailor.z);
+  sailorNpc.rotation.y = -Math.PI * 0.75;
+  sailorNpc.add(markShadowKeep(createContactShadow(0.55)));
+  scene.add(sailorNpc);
+  circles.push({ x: sailorNpc.position.x, z: sailorNpc.position.z, radius: 0.5, maxY: 2.6 });
+  void loadModelOrFallback('npc_sailor', 1.72, () => createAladdinMesh(false)).then((m) => {
+    swapLoadedModelIntoHolder(sailorNpc, m);
+    stylizeNpcInstance(sailorNpc, 0x3f7f9e, 'jug');
   });
 
   // --- 6. OPEN-WORLD PROGRESSION, DUAL-ROUTE LION CAVE, QUEST CATALOG & SAVE STATE ---
@@ -1479,11 +1792,47 @@ export async function createOpenWorld(
   let windGateHintCooldown = 0;
   let palaceTruthRevealed = false;
   let palaceChoiceHintShown = false;
-  let finaleChoice: 'free_genie' | 'bless_city' | null = null;
+  let finaleChoice: 'free_genie' | 'bless_city' | 'adventure' | null = null;
   let banditsDefeated = 0;
   let sentinelsDefeated = 0;
   let shadowBossDefeated = false;
   let startVoiceTimer = !ctx.state.useSavedGame ? 1.2 : -1;
+
+  /* ---------------- 12-step main quest expansion state ---------------- */
+  const STAGE = STORY_STAGE;
+  let banditRoadCleared = false;
+  let roadClearedVia: 'combat' | 'harbor' | null = null;
+  let banditLeaderDefeated = false;
+  let royalDateDone = false;
+  const dateRingsCleared = [false, false, false, false, false];
+  let dateFlightActive = false;
+  let heistTriggered = false;
+  let heistSolved = false;
+  const heistClues = new Set<'merchant' | 'bard' | 'cart'>();
+  let dayPrepDone = false;
+  let nightPrepDone = false;
+  const palaceRoutes = new Set<'magic' | 'window' | 'badge' | 'tunnel'>();
+  let palaceGateBreached = false;
+  let princessRescued = false;
+  let princessCoopDone = false;
+  let coopPlan: 'tea' | 'gong' | null = null;
+  let cageHits = 0;
+  let threeLampsRevealed = false;
+  let lampMirror1Step = 0;
+  let lampMirror2Step = 0;
+  let threeLampsSolved = false;
+  let colossusDefeated = false;
+  let bossSummoned = false;
+  let finaleSeen = false;
+  let hasRoyalBadge = false;
+  let hasStarToken = false;
+  let ruinsSecretOpen = false;
+  let skyRaceCleared = 0;
+  let gongDistractionTimer = 0;
+  let finaleAnim: { kind: 'free_genie' | 'bless_city' | 'adventure'; t: number; burst: number } | null = null;
+  const unlockedPostcards = new Set<string>();
+  let princessTravelModel: THREE.Group | null = null;
+  let storyZoneTimer = 0;
 
   let rubProgress = 0;
   let rubModeActive = false;
@@ -1495,6 +1844,706 @@ export async function createOpenWorld(
   let carpetCruiseY = 8;
 
   colliders.push({ minX: 76.7, maxX: 81.3, minZ: -14.6, maxZ: -10.4, topY: 4.35 });
+
+
+  colliders.push({ minX: 76.7, maxX: 81.3, minZ: -14.6, maxZ: -10.4, topY: 4.35 });
+
+  /* ================================================================== *
+   * 12-STEP STORY ENGINE
+   * m1 集市初遇 -> m2 商道封锁 -> m3 狮窟取灯 -> m4 借风/借光出洞
+   * -> m5 露台赐毯 -> m6 双人夜游 -> m7 新灯换旧灯 -> m8 昼夜筹备
+   * -> m9 王宫突破 -> m10 偏殿协作 -> m11 三灯辨真 -> m12 破晓终章
+   * ================================================================== */
+  const STAGE_LABELS: string[] = [
+    '序幕 · 暮色集市',
+    '第一幕 · 守护魔戒',
+    '第一幕 · 商道封锁',
+    '第一幕 · 狮窟取灯',
+    '第二幕 · 借风 / 借光',
+    '第二幕 · 月光露台赐毯',
+    '第三幕 · 双人魔毯夜游',
+    '第三幕 · 新灯换旧灯',
+    '第四幕 · 昼夜筹备',
+    '第四幕 · 突入王宫',
+    '第四幕 · 偏殿会合',
+    '第四幕 · 三灯辨真',
+    '终章 · 破晓祈愿'
+  ];
+
+  const POSTCARDS: PostcardInfo[] = [
+    {
+      id: 'p1_fountain',
+      index: 1,
+      title: '喷泉星愿',
+      caption: '向土耳其蓝喷泉投下第一枚金币，水面映出整座城邦的星河。',
+      image: './scenes/scene_ch1_dusk_bazaar.jpg',
+      stamp: '阿格拉巴 · 星愿印',
+      unlocked: false
+    },
+    {
+      id: 'p2_cave_wind',
+      index: 2,
+      title: '狮窟 · 借风跃眼眶',
+      caption: '双环气流托起飞毯，从狮首眼眶冲出洞窟，夜市灯火扑面而来。',
+      image: './ui/postcard_wind.jpg',
+      stamp: '狮窟 · 风铃印',
+      unlocked: false
+    },
+    {
+      id: 'p3_cave_light',
+      index: 3,
+      title: '狮窟 · 借光寻壁画',
+      caption: '两面青铜古镜折射月光，密室壁画里未戴金枷的灯神握着同一只风铃。',
+      image: './ui/postcard_light.jpg',
+      stamp: '狮窟 · 月牙印',
+      unlocked: false
+    },
+    {
+      id: 'p4_sky_date',
+      index: 4,
+      title: '天穹 · 双人魔毯夜游',
+      caption: '穿过五道金色玫瑰光环，公主的笑声落进云海，星月信物在掌心发烫。',
+      image: './scenes/scene_ch3_magic_carpet_sky.jpg',
+      stamp: '天穹 · 星月印',
+      unlocked: false
+    },
+    {
+      id: 'p5_heist',
+      index: 5,
+      title: '暗夜 · 新灯换旧灯',
+      caption: '假铜灯换走真神灯，紫烟从集市北口一路烧向王宫，警钟长鸣。',
+      image: './scenes/scene_ch4b_cliff_palace_heist.jpg',
+      stamp: '暗夜 · 紫烟印',
+      unlocked: false
+    },
+    {
+      id: 'p6_palace',
+      index: 6,
+      title: '王宫 · 玫瑰安眠茶 / 高窗影袭',
+      caption: '无论是一盏安眠茶还是一道高窗身影，王宫的星光牢笼终被打开。',
+      image: './scenes/scene_ch4a_sunset_palace.jpg',
+      stamp: '王宫 · 玫瑰印',
+      unlocked: false
+    },
+    {
+      id: 'p7_colossus',
+      index: 7,
+      title: '王宫 · 破晓巨像决战',
+      caption: '暗影巨像在晨光里崩解，真神灯脱手飞回掌心，天边烧成金红。',
+      image: './scenes/scene_ch4b_cliff_palace_heist.jpg',
+      stamp: '圣坛 · 破晓印',
+      unlocked: false
+    },
+    {
+      id: 'p8_finale',
+      index: 8,
+      title: '终章 · 自由 / 丰饶 / 远航',
+      caption: '白玉长椅上许下最后一个愿望：灯神自由、城邦丰饶，或与她共赴沙漠尽头。',
+      image: './scenes/scene_ch5_dawn_finale.jpg',
+      stamp: '千夜 · 终章印',
+      unlocked: false
+    }
+  ];
+
+  function notify(text: string, durationMs = 3200): void {
+    const ui: GameUI = ctx.ui;
+    ui.showSubtitle(text, durationMs);
+  }
+
+  function unlockPostcard(id: string): void {
+    if (unlockedPostcards.has(id)) return;
+    const card = POSTCARDS.find((c) => c.id === id);
+    if (!card) return;
+    unlockedPostcards.add(id);
+    ctx.audio.playChime(3.4);
+    ctx.ui.showToast?.(`✦ 解锁旅途明信片《${card.title}》（${unlockedPostcards.size}/8）`, 'unlock');
+    saveNow(true);
+  }
+
+  function setStoryStage(next: number): void {
+    const clamped = Math.max(0, Math.min(12, Math.floor(next)));
+    if (clamped <= storyStage) return;
+    storyStage = clamped;
+    placePrincessForStage();
+    syncStoryVisuals();
+    updateUI(0);
+    saveNow(true);
+  }
+
+  function placePrincessForStage(): void {
+    if (dateFlightActive) return;
+    princess.scale.setScalar(1);
+    if (storyStage >= STAGE.COOP && !princessCoopDone) {
+      princess.position.set(16, 2.82, -68);
+      princess.rotation.y = Math.PI;
+    } else if (storyStage >= STAGE.COOP) {
+      princess.position.set(12.5, 2.82, -66.5);
+      princess.rotation.y = Math.PI * 0.35;
+    } else if (storyStage >= STAGE.DATE && storyStage < STAGE.COOP) {
+      princess.position.set(12, 6.38, -54.4);
+      princess.rotation.y = 0;
+    } else if (storyStage >= STAGE.LAMP_WON) {
+      princess.position.set(2.1, 2.82, -72.5);
+      princess.rotation.y = 0;
+    } else {
+      princess.position.set(2.1, 2.82, -72.5);
+      princess.rotation.y = 0;
+    }
+    princessCircle.x = princess.position.x;
+    princessCircle.z = princess.position.z;
+  }
+
+  /** Story-prop visibility, called on every stage change and after load. */
+  function syncStoryVisuals(): void {
+    const heistActive = heistTriggered && !heistSolved;
+    cartHolder.visible = heistActive;
+    cartCrystal.visible = heistActive;
+    heistTrail.visible = heistActive;
+    heistStorm.visible = heistActive;
+    for (const puff of trailPuffs) puff.visible = heistActive;
+
+    barricadeHolder.visible = !banditRoadCleared;
+    barricadeCollider.maxY = banditRoadCleared ? -2 : barricadeGroundY + 2.4;
+    caveGateCollider.maxY = banditRoadCleared ? -2 : 12;
+
+    for (const p of barrierPillars) {
+      p.group.visible = !p.destroyed && storyStage >= STAGE.DAYNIGHT;
+      p.collider.maxY = p.destroyed ? -2 : p.group.position.y + 4.6;
+      p.crystal.visible = !p.destroyed;
+    }
+
+    cageGroup.visible = storyStage >= STAGE.BREACH && !princessRescued;
+    gongGroup.visible = princessRescued && !princessCoopDone;
+    teaTray.visible = princessRescued && !princessCoopDone && hasHerb;
+
+    const lampWindow = storyStage >= STAGE.COOP && storyStage < STAGE.LAMP_WON;
+    palaceAltLamps.forEach((lamp) => {
+      lamp.visible = lampWindow;
+    });
+    palaceTrueLampAura.intensity = lampWindow && threeLampsRevealed ? 30 : 0;
+
+    for (const r of dateRings) r.mesh.visible = dateFlightActive;
+    if (princessTravelModel) princessTravelModel.visible = finaleAnim?.kind === 'adventure';
+  }
+
+  /* ---------------------------- m2 商道封锁 ---------------------------- */
+  function clearBanditRoad(via: 'combat' | 'harbor'): void {
+    if (banditRoadCleared) return;
+    banditRoadCleared = true;
+    roadClearedVia = via;
+    ctx.audio.playSummon();
+    if (via === 'combat') {
+      banditLeaderDefeated = true;
+      grantReward(120, 90);
+      notify('✦ 沙盗头目被击败！你夺回《狮窟通行符》，路障已被拆除，东方狮窟道路畅通！', 4600);
+    } else {
+      grantReward(40, 40);
+      notify('✦ 老水手把【沙盗暗号布条】与【皇家送货腰牌】塞给你：“走暗号那条路，别硬拼！”路障放行！', 4600);
+    }
+    setStoryStage(STAGE.ROAD_CLEAR);
+    saveNow(true);
+  }
+
+  /* ---------------------------- m6 双人夜游 ---------------------------- */
+  function startRoyalDate(): void {
+    if (royalDateDone || dateFlightActive) return;
+    if (!hasCarpet) {
+      notify('魔毯还未真正觉醒，先去月光露台完成第一愿望吧。', 3000);
+      return;
+    }
+    dateFlightActive = true;
+    for (let i = 0; i < dateRingsCleared.length; i++) dateRingsCleared[i] = false;
+    for (const r of dateRings) {
+      r.mesh.visible = true;
+      (r.mesh.material as THREE.MeshStandardMaterial).color.setHex(0xffc069);
+    }
+    playerCarpet.add(princess);
+    princess.position.set(0.0, 0.18, 1.15);
+    princess.rotation.set(0, 0, 0);
+    princess.scale.setScalar(0.96);
+    flying = true;
+    sittingOnBench = false;
+    aladdin.position.set(12, 8.8, -50);
+    aladdin.rotation.y = Math.PI;
+    carpetCruiseY = 9.2;
+    alignBehindPlayerCamera(0.2);
+    ctx.audio.playSummon();
+    ctx.audio.playVoice('princess_balcony_greet');
+    notify('✦ 公主踏上魔毯：“带我看看这座城邦的星夜吧！”穿过 5 道金色玫瑰光环！', 5200);
+    syncPlayerEquipment();
+    saveNow(true);
+  }
+
+  function endRoyalDate(abandoned: boolean): void {
+    if (!dateFlightActive) return;
+    dateFlightActive = false;
+    for (const r of dateRings) r.mesh.visible = false;
+    scene.add(princess);
+    princess.scale.setScalar(1);
+    placePrincessForStage();
+    if (abandoned) {
+      notify('✦ 公主先回了南阳台：“想再飞一次时，随时来找我。”', 3000);
+    }
+  }
+
+  function completeRoyalDate(): void {
+    if (royalDateDone) return;
+    royalDateDone = true;
+    hasStarToken = true;
+    flying = false;
+    dateFlightActive = false;
+    for (const r of dateRings) r.mesh.visible = false;
+    scene.add(princess);
+    princess.scale.setScalar(1);
+    aladdin.position.set(12, 6.6, -53);
+    aladdin.rotation.y = 0;
+    body.vx = body.vy = body.vz = 0;
+    carpetCruiseY = 7;
+    grantReward(140, 120);
+    unlockPostcard('p4_sky_date');
+    setStoryStage(STAGE.DATE);
+    placePrincessForStage();
+    alignBehindPlayerCamera(0.22);
+    ctx.audio.playVoice('princess_sky_3');
+    notify('✦ 五环尽穿！你们在云端互赠【星月信物】，公主把信物系在了你的披风扣上。', 5200);
+    syncPlayerEquipment();
+    saveNow(true);
+  }
+
+  /* ------------------------- m7 新灯换旧灯 ------------------------- */
+  function triggerLampHeist(): void {
+    if (heistTriggered || storyStage < STAGE.DATE) return;
+    heistTriggered = true;
+    hasLamp = false;
+    skyAtmo.setWorldHour(22.5);
+    ctx.audio.startAmbient('mystic');
+    ctx.audio.playRumble();
+    notify('✦ 集市警钟骤响！一个驼背商人用新铜灯换走了王宫书房里的旧油灯——你的神灯不见了！', 5600);
+    window.setTimeout(() => {
+      notify('✦ 调查集市北口的假铜灯推车、香料商与吟游诗人，找出至少 2 条线索，追踪紫烟去向。', 5200);
+    }, 2600);
+    syncStoryVisuals();
+    saveNow(true);
+  }
+
+  function collectHeistClue(kind: 'merchant' | 'bard' | 'cart', text: string): void {
+    if (heistSolved) return;
+    const fresh = !heistClues.has(kind);
+    heistClues.add(kind);
+    ctx.audio.playChime(2.2);
+    notify(`${fresh ? '✦ 新线索' : '· 线索'}（${heistClues.size}/3）：${text}`, 4400);
+    if (heistClues.size >= 2) completeHeist();
+    saveNow(true);
+  }
+
+  function completeHeist(): void {
+    if (heistSolved) return;
+    heistSolved = true;
+    cartHolder.visible = false;
+    heistStorm.visible = false;
+    unlockPostcard('p5_heist');
+    grantReward(90, 80);
+    setStoryStage(STAGE.HEIST);
+    magician.position.set(0, 2.8, -61);
+    magician.rotation.y = 0;
+    notify('✦ 三条紫烟线索指向王宫！魔法师就藏在白玉王宫的圣坛之后，去西北古城星象遗迹找莱拉拨动日晷吧。', 5600);
+    syncStoryVisuals();
+    saveNow(true);
+  }
+
+  /* ------------------------- m8 昼夜筹备 ------------------------- */
+  function openSundialPanel(): void {
+    if (storyStage < STAGE.HEIST) {
+      notify('星象日晷此刻沉寂无光，先找回关于神灯的线索吧。', 3000);
+      return;
+    }
+    ctx.input.setWorldInputLocked(true);
+    ctx.ui.showSundialModal({
+      currentLabel: skyAtmo.getTimeLabel(),
+      dayPrepared: dayPrepDone,
+      nightPrepared: nightPrepDone,
+      options: [
+        {
+          id: 'day',
+          hour: 10,
+          title: '☀ 白昼市集 · 10:00',
+          description: '草药摊营业可采【星夜安眠草】；新月商港老水手白天才肯交付【皇家送货腰牌】；王宫卫兵视野最大。',
+          statusTag: dayPrepDone ? '✔ 已完成白昼筹备' : '待完成',
+          done: dayPrepDone
+        },
+        {
+          id: 'night',
+          hour: 23.5,
+          title: '☾ 星夜潜行 · 23:30',
+          description: '古城星柱亮起星图、地底密道开启；王宫西侧升起夜风气流；三盏神灯底座浮现月牙灵韵。',
+          statusTag: nightPrepDone ? '✔ 已完成星夜筹备' : '待完成',
+          done: nightPrepDone
+        }
+      ],
+      onSelect: (id) => {
+        ctx.ui.hideSundialModal();
+        applyDayNight(id);
+        ctx.input.setWorldInputLocked(false);
+      },
+      onClose: () => {
+        ctx.ui.hideSundialModal();
+        ctx.input.setWorldInputLocked(false);
+      }
+    });
+  }
+
+  function applyDayNight(phase: 'day' | 'night'): void {
+    if (phase === 'day') {
+      skyAtmo.setWorldHour(10);
+      dayPrepDone = hasHerb || hasRoyalBadge || dayPrepDone;
+      ctx.audio.startAmbient('warm');
+      notify('☀ 日晷金针拨向白昼。草药摊开张，港口老水手在码头等你；王宫卫兵正睁大眼睛。', 4400);
+    } else {
+      skyAtmo.setWorldHour(23.5);
+      nightPrepDone = true;
+      ruinsSecretOpen = true;
+      ctx.audio.startAmbient('mystic');
+      notify('☾ 日晷金针拨向星夜。古城石柱亮起星图连线，王宫西侧夜风上升，三灯月牙灵韵浮现。', 4400);
+    }
+    if (dayPrepDone && nightPrepDone && storyStage < STAGE.DAYNIGHT) {
+      setStoryStage(STAGE.DAYNIGHT);
+      grantReward(110, 100);
+      window.setTimeout(() => {
+        notify('✦ 昼夜两端都已备好：白昼的安眠草与腰牌、星夜的密道与气流。王宫四路突破已经开启！', 5200);
+      }, 1800);
+    }
+    syncStoryVisuals();
+    updateUI(0);
+    saveNow(true);
+  }
+
+  /* ------------------------- m9 王宫突破 ------------------------- */
+  function completePalaceBreach(route: 'magic' | 'window' | 'badge' | 'tunnel'): void {
+    const first = palaceRoutes.size === 0;
+    palaceRoutes.add(route);
+    palaceGateBreached = true;
+    const routeNames: Record<typeof route, string> = {
+      magic: '秘法碎柱强攻',
+      window: '夜风高窗影袭',
+      badge: '腰牌伪装混入',
+      tunnel: '星象密道潜入'
+    };
+    unlockPostcard('p6_palace');
+    grantReward(120, 110);
+    notify(`✦ 突破成功：【${routeNames[route]}】！公主被软禁在东侧偏殿的星光牢笼里，快去会合。`, 5000);
+    if (first) setStoryStage(STAGE.BREACH);
+    placePrincessForStage();
+    syncStoryVisuals();
+    saveNow(true);
+  }
+
+  /* ------------------------- m10 偏殿协作 ------------------------- */
+  function freePrincessFromCage(): void {
+    if (princessRescued) return;
+    princessRescued = true;
+    cageHits = 0;
+    cageGroup.visible = false;
+    skyAtmo.spawnDust(16, 3.6, -68, 26, true);
+    ctx.audio.playSummon();
+    princess.position.set(16, 2.82, -66.2);
+    princessCircle.x = 16;
+    princessCircle.z = -66.2;
+    notify('✦ 星光牢笼碎裂！公主握住你的手：“魔法师就在圣坛，我们得里应外合。”', 4600);
+    if (storyStage < STAGE.COOP) setStoryStage(STAGE.COOP);
+    syncStoryVisuals();
+    saveNow(true);
+  }
+
+  function completePrincessCoop(plan: 'tea' | 'gong'): void {
+    if (princessCoopDone) return;
+    princessCoopDone = true;
+    coopPlan = plan;
+    if (plan === 'tea' && hasHerb) {
+      hasHerb = false;
+      magicianAsleep = true;
+      teaTray.visible = true;
+      ctx.audio.playVoice('princess_tea_plan');
+      notify('✦ 公主端着【玫瑰安眠茶】走近魔法师，他闻到紫罗兰香气后沉沉睡去——圣坛任你取灯！', 5200);
+    } else {
+      gongDistractionTimer = 15;
+      gongGroup.visible = true;
+      ctx.audio.playVoice('princess_tea_plan');
+      notify('✦ 公主敲响铜锣！魔法师被引开 15 秒，趁现在冲向圣坛辨认真灯！', 4800);
+    }
+    grantReward(100, 90);
+    setStoryStage(STAGE.COOP);
+    syncStoryVisuals();
+    saveNow(true);
+  }
+
+  /* ------------------------- m9 紫晶封印柱 ------------------------- */
+  function hitBarrierPillar(idx: number): void {
+    const pillar = barrierPillars[idx];
+    if (!pillar || pillar.destroyed) return;
+    interactAnimTimer = 0.4;
+    if (combat.mode !== 'magic') {
+      ctx.audio.playChime(1.0);
+      notify('紫晶封印只吃秘法：按 [切换流派] 切到【秘法】，蓄力一击即可崩碎。', 3600);
+      return;
+    }
+    pillar.destroyed = true;
+    pillar.crystal.visible = false;
+    const py = pillar.group.position.y;
+    skyAtmo.spawnDust(pillar.group.position.x, py + 3.9, pillar.group.position.z, 24, true);
+    ctx.audio.playRumble();
+    ctx.audio.playSummon();
+    const left = barrierPillars.filter((p) => !p.destroyed).length;
+    if (left === 0) {
+      completePalaceBreach('magic');
+    } else {
+      notify('✦ 紫晶封印柱崩碎！还有一座（另一侧台阶）。', 3000);
+    }
+    syncStoryVisuals();
+    saveNow(true);
+  }
+
+    /* ------------------------- m11 三灯辨真 ------------------------- */
+  function revealThreeLamps(source: 'mirror' | 'mural'): void {
+    if (threeLampsRevealed) return;
+    threeLampsRevealed = true;
+    palaceTruthRevealed = true;
+    skyAtmo.spawnDust(0, 4.2, -67, 30, true);
+    ctx.audio.playMirrorLock();
+    notify(
+      source === 'mural'
+        ? '✦ 壁画记忆与月光共鸣：中央那盏泛着风铃青蓝灵韵的，才是真神灯！'
+        : '✦ 双镜聚光成一道月柱，中央神灯浮现青蓝符文——就是它！',
+      4800
+    );
+    syncStoryVisuals();
+  }
+
+  function checkLampMirrors(): void {
+    if (storyStage < STAGE.COOP || threeLampsRevealed) return;
+    if (lampMirror1Step % 8 === 2 && lampMirror2Step % 8 === 2) {
+      revealThreeLamps('mirror');
+    }
+  }
+
+    function completeThreeLamps(method: 'wit' | 'fight' = 'wit'): void {
+    if (threeLampsSolved) return;
+    threeLampsSolved = true;
+    hasLamp = true;
+    threeLampsRevealed = false;
+    palaceTrueLampAura.intensity = 0;
+    combat.clearColossusBoss?.();
+    bossSummoned = false;
+    grantReward(200, 180);
+    skyAtmo.setWorldHour(6.5);
+    skyAtmo.setWorldHour(5.6);
+    setStoryStage(STAGE.LAMP_WON);
+    if (method === 'wit') {
+      unlockPostcard('p6_palace');
+      notify('✦ 魔法师端着玫瑰安眠茶沉沉睡去，你轻轻取回真神灯。破晓的金红染亮王宫，去北侧长椅与公主迎接晨曦吧。', 5600);
+    } else {
+      unlockPostcard('p7_colossus');
+      notify('✦ 暗影巨像在晨光中崩解，真神灯脱手飞回你的掌心！去北侧长椅与公主迎接晨曦吧。', 5600);
+    }
+    syncStoryVisuals();
+    saveNow(true);
+  }
+
+  function startColossusFight(): void {
+    if (bossSummoned || colossusDefeated) return;
+    bossSummoned = true;
+    magicianAsleep = false;
+    threeLampsRevealed = true;
+    combat.spawnColossusBoss(3.4, -63.5);
+    ctx.audio.playVoice('boss_colossus_roar');
+    notify('✦ 魔法师撕开人皮长袍，化作暗影巨像！先用秘法蓄力破盾，再在红圈冲击波里闪避近战！', 5600);
+    saveNow(true);
+  }
+
+  function onColossusDefeated(): void {
+    if (colossusDefeated) return;
+    colossusDefeated = true;
+    bossSummoned = false;
+    completeThreeLamps('fight');
+  }
+
+  /** 摸错假灯：紫焰反噬 + 刷出 2 只暗影小怪。 */
+  function wrongLampBlast(): void {
+    combat.spawnExtraBandits?.([{ x: -3, z: -63 }, { x: 3, z: -63 }]);
+    skyAtmo.spawnDust(0, 3.6, -67, 26, false);
+    ctx.audio.playRumble();
+    notify('✦ 假灯炸开一团紫焰！两只暗影怪从烟火里扑了出来——先看清真灯再动手！', 4200);
+  }
+
+  /* ------------------------- m12 破晓终章 ------------------------- */
+  function adventureEndingUnlocked(): boolean {
+    return caveWindDone && caveLightDone && palaceRoutes.size >= 2;
+  }
+
+  function chooseFinale(id: string): void {
+    if (finaleSeen) return;
+    const choice = id as 'free_genie' | 'bless_city' | 'adventure';
+    if (choice === 'adventure' && !adventureEndingUnlocked()) {
+      notify('隐藏结局需要：狮窟双线全通 + 王宫至少 2 条不同突破路线。', 4200);
+      return;
+    }
+    finaleChoice = choice;
+    finaleSeen = true;
+    finaleAnim = { kind: choice, t: 0, burst: 0 };
+    ctx.audio.playSummon();
+    ctx.audio.playVoice(choice === 'free_genie' ? 'genie_free_finale' : 'aladdin_adventure_finale');
+    grantReward(260, 220);
+    unlockPostcard('p8_finale');
+    setStoryStage(STAGE.FINALE);
+    if (choice === 'free_genie') {
+      notify('“你终于自由了，朋友。”金色枷锁化作 60 颗上升星辰，灯神向你深深鞠躬，飞向晨曦。', 6200);
+    } else if (choice === 'bless_city') {
+      notify('“愿千夜城邦永远灯火通明。”全城的灯笼次第亮起，烟火在破晓里开出三层水光。', 6200);
+    } else {
+      notify('✦ 隐藏结局【共赴沙漠尽头】：公主换上青蓝骑装，双飞毯并肩升空，朝金色朝阳驶去。', 6800);
+      void loadModelOrFallback('princess_travel', 1.66, () => createAladdinMesh(false)).then((m) => {
+        princessTravelModel = m;
+        m.position.set(-2.2, 2.95, -72.6);
+        scene.add(m);
+        syncStoryVisuals();
+      });
+    }
+    saveNow(true);
+  }
+
+  /* ------------------------- 命运树 / 明信片 ------------------------- */
+  function buildFateNodes(): FateNode[] {
+    return [
+      {
+        id: 'A',
+        title: '检查点 A · 奇迹狮窟灯前',
+        subtitle: '双线出口：借风穿过狮首眼眶 / 借光校准双镜走暗门',
+        unlocked: storyStage >= STAGE.ESCAPED,
+        branches: [
+          { id: 'wind', label: '借风之路', done: caveWindDone, detail: '穿过 2 道气流光环，从狮首高窗飞出' },
+          { id: 'light', label: '借光之路', done: caveLightDone, detail: '校准两面青铜古镜，发现壁画与月牙暗门' }
+        ]
+      },
+      {
+        id: 'B',
+        title: '检查点 B · 王宫庭院门前',
+        subtitle: '四路破局：秘法 / 高窗 / 腰牌 / 密道',
+        unlocked: storyStage >= STAGE.BREACH,
+        branches: [
+          { id: 'magic', label: '秘法碎柱强攻', done: palaceRoutes.has('magic'), detail: '用秘法击碎两座紫晶封印柱' },
+          { id: 'window', label: '夜风高窗影袭', done: palaceRoutes.has('window'), detail: '星夜乘飞毯从西侧高窗潜入' },
+          { id: 'badge', label: '腰牌伪装混入', done: palaceRoutes.has('badge'), detail: '白昼持皇家送货腰牌走正门' },
+          { id: 'tunnel', label: '星象密道潜入', done: palaceRoutes.has('tunnel'), detail: '夜晚解开星柱连线从地底钻入' },
+          { id: 'colossus', label: '正面击败暗影巨像', done: colossusDefeated, detail: '破盾后在红圈冲击波里连斩巨像' }
+        ]
+      },
+      {
+        id: 'C',
+        title: '检查点 C · 破晓露台长椅',
+        subtitle: '三种终局愿望与隐藏冒险结局',
+        unlocked: storyStage >= STAGE.LAMP_WON,
+        branches: [
+          { id: 'free_genie', label: '释放灯神自由', done: finaleChoice === 'free_genie', detail: '金枷碎裂，灯神化作青蓝流星' },
+          { id: 'bless_city', label: '祝福千夜城邦', done: finaleChoice === 'bless_city', detail: '全城灯火与三层喷泉烟火' },
+          { id: 'adventure', label: '【隐藏】共赴沙漠尽头', done: finaleChoice === 'adventure', detail: '双飞毯并肩驶向金色朝阳' }
+        ]
+      }
+    ];
+  }
+
+  function openFateTree(): void {
+    ctx.input.setWorldInputLocked(true);
+    ctx.ui.showFateTreeModal({
+      stage: storyStage,
+      stageLabel: STAGE_LABELS[storyStage] ?? STAGE_LABELS[0],
+      nodes: buildFateNodes(),
+      onReplay: (nodeId, branchId) => {
+        ctx.ui.hideFateTreeModal();
+        ctx.input.setWorldInputLocked(false);
+        replayCheckpoint(nodeId, branchId);
+      },
+      onOpenGallery: () => {
+        ctx.ui.hideFateTreeModal();
+        openPostcardGallery();
+      },
+      onClose: () => {
+        ctx.ui.hideFateTreeModal();
+        ctx.input.setWorldInputLocked(false);
+      }
+    });
+  }
+
+  function openPostcardGallery(): void {
+    ctx.input.setWorldInputLocked(true);
+    ctx.ui.showPostcardGallery({
+      postcards: POSTCARDS.map((c) => ({ ...c, unlocked: unlockedPostcards.has(c.id) })),
+      unlockedCount: POSTCARDS.filter((c) => unlockedPostcards.has(c.id)).length,
+      onExport: (id: string) => {
+        const link = document.createElement('a');
+        link.download = `aladdin-postcard-${id}-${Date.now()}.png`;
+        link.href = ctx.ui.captureScreenshot
+          ? ctx.ui.captureScreenshot()
+          : (document.querySelector<HTMLCanvasElement>('#game-canvas')?.toDataURL('image/png') ?? '');
+        link.click();
+      },
+      onClose: () => {
+        ctx.ui.hidePostcardGallery();
+        ctx.input.setWorldInputLocked(false);
+      }
+    });
+  }
+
+  function replayCheckpoint(nodeId: string, branchId: string): void {
+    if (nodeId === 'A') {
+      startCaveReplayCheckpoint();
+      return;
+    }
+    if (nodeId === 'B') {
+      sittingOnBench = false;
+      flying = false;
+      princessRescued = false;
+      princessCoopDone = false;
+      coopPlan = null;
+      cageHits = 0;
+      magicianAsleep = false;
+      threeLampsRevealed = false;
+      threeLampsSolved = false;
+      bossSummoned = false;
+      colossusDefeated = false;
+      for (const p of barrierPillars) p.destroyed = false;
+      palaceGateBreached = palaceRoutes.size > 0;
+      storyStage = Math.max(storyStage, STAGE.DAYNIGHT);
+      if (branchId === 'badge' && !hasRoyalBadge) {
+        hasRoyalBadge = true;
+      }
+      aladdin.position.set(0, 2.9, -47);
+      aladdin.rotation.y = Math.PI;
+      magician.position.set(0, 2.8, -61);
+      magician.rotation.y = 0;
+      body.vx = body.vy = body.vz = 0;
+      placePrincessForStage();
+      syncStoryVisuals();
+      alignBehindPlayerCamera(0.24);
+      notify(`✦ 命运树回溯至【王宫庭院 · ${branchId}】。此前的收集物与金币全部保留。`, 4200);
+      saveNow(true);
+      updateUI(0);
+      return;
+    }
+    // Checkpoint C: dawn bench
+    storyStage = Math.max(storyStage, STAGE.LAMP_WON);
+    sittingOnBench = false;
+    flying = false;
+    aladdin.position.set(0, 2.9, -71.5);
+    aladdin.rotation.y = Math.PI;
+    body.vx = body.vy = body.vz = 0;
+    placePrincessForStage();
+    syncStoryVisuals();
+    alignBehindPlayerCamera(0.22);
+    skyAtmo.setWorldHour(6.2);
+    notify('✦ 命运树回溯至【破晓露台长椅】。重新许下最后一个愿望吧。', 4000);
+    saveNow(true);
+    updateUI(0);
+  }
+
 
   const physicsWorld: PhysicsWorld = {
     bounds: { minX: -WORLD_BOUND, maxX: WORLD_BOUND, minZ: -WORLD_BOUND, maxZ: WORLD_BOUND },
@@ -1698,7 +2747,7 @@ export async function createOpenWorld(
 
   function syncPlayerEquipment(): void {
     const clothCape = aladdin.userData.clothCape as THREE.Object3D | undefined;
-    if (clothCape) clothCape.visible = hasCape;
+    if (clothCape) clothCape.visible = hasCape || comparisonMode;
     playerCarpet.visible = flying;
     rooftopCarpet.visible = !flying && !hasCarpet;
     syncCaveVisuals();
@@ -1720,91 +2769,170 @@ export async function createOpenWorld(
     const nextRing = skyRings.find((r) => !r.cleared);
     const nextChest = chestEntities.find((c) => !c.opened);
     const openedCount = chestEntities.filter((c) => c.opened).length;
+    const st = storyStage;
+
+    const m4Target =
+      caveChallengeActive && caveActiveWish === 'light'
+        ? { x: 72, z: -28.5 }
+        : caveChallengeActive && caveActiveWish === 'wind'
+          ? { x: caveRings[0].cleared ? 66.2 : caveRings[0].pos.x, z: caveRings[0].cleared ? -16 : caveRings[0].pos.z }
+          : { x: 66.2, z: -16 };
 
     return [
       {
         id: 'm1_uncle',
         category: 'main',
         title: '集市初遇神秘“叔叔”',
-        description: '穿过集市中心喷泉广场，向东口拜访神秘商旅，获取守护魔戒。',
+        description: '穿过集市中心喷泉广场，向东口拜访神秘商旅，取得【守护魔戒】。',
         targetX: 20,
         targetZ: -5,
-        current: storyStage >= 1 ? 1 : 0,
+        current: st >= STAGE.RING ? 1 : 0,
         target: 1,
-        completed: storyStage >= 1,
+        completed: st >= STAGE.RING,
         rewardText: '+30 金币 · 守护魔戒'
       },
       {
-        id: 'm2_oasis',
+        id: 'm2_road',
         category: 'main',
-        title: '沙海绿洲与摆渡老人',
-        description: '沿着东侧大道前往绿洲边缘，向摆渡老人打听奇迹狮窟的入口。',
-        targetX: 32.5,
-        targetZ: 19.5,
-        current: ferrymanTalked || storyStage >= 2 ? 1 : 0,
+        title: '沙道封锁 · 枯骨峡谷与新月商港',
+        description: banditRoadCleared
+          ? '商道已开，沿着东方绿洲大道前往巨狮石门。'
+          : '绿洲通往狮窟的商道被沙盗路障封锁（46,-4）：可正面击败【沙盗头目·赤巾哈桑】，或白天去新月商港找老水手花 60 金币买【沙盗暗号布条】。',
+        targetX: banditRoadCleared ? 54 : CANYON_ANCHOR.barricade.x,
+        targetZ: banditRoadCleared ? -16 : CANYON_ANCHOR.barricade.z,
+        current: banditRoadCleared || st >= STAGE.ROAD_CLEAR ? 1 : 0,
         target: 1,
-        completed: ferrymanTalked || storyStage >= 2,
-        rewardText: '+25 金币 · +30 EXP'
+        completed: banditRoadCleared || st >= STAGE.ROAD_CLEAR,
+        rewardText: '+120 金币 · 狮窟通行符'
       },
       {
         id: 'm3_lamp',
         category: 'main',
         title: '奇迹狮窟取回旧油灯',
-        description: '穿过东北岩壁的巨狮石门进入秘宝内殿，登上金币山巅取回旧油灯。',
+        description: '穿过东北岩壁的巨狮石门进入秘宝内殿，登顶金币山巅取回旧油灯。',
         targetX: 83,
         targetZ: -16,
-        current: hasLamp || storyStage >= 2 ? 1 : 0,
+        current: st >= STAGE.LAMP ? 1 : 0,
         target: 1,
-        completed: hasLamp || storyStage >= 2,
+        completed: st >= STAGE.LAMP,
         rewardText: '+80 金币 · 古老神灯'
       },
       {
-        id: 'm4_genie',
+        id: 'm4_escape',
         category: 'main',
-        title: '月光露台唤醒星夜灯神',
-        description: '前往西方紫夜阶梯露台擦亮神灯，许愿解锁皇家真丝披风与自由飞毯。',
+        title: '擦灯择路 · 借风或借光逃出狮窟',
+        description:
+          '石门落下，你被锁在狮窟内。向灯神许愿【借一阵风】穿过双环飞出狮首眼眶，或【照亮藏起来的路】校准双镜走月牙暗门。',
+        targetX: m4Target.x,
+        targetZ: m4Target.z,
+        current: st >= STAGE.ESCAPED ? 1 : 0,
+        target: 1,
+        completed: st >= STAGE.ESCAPED,
+        rewardText: '临时的灯神飞毯 · 一段自由'
+      },
+      {
+        id: 'm5_terrace',
+        category: 'main',
+        title: '月光露台 · 第一愿望正式赐毯',
+        description:
+          '魔毯的力量尚未完全觉醒。带上神灯登上西方月光露台（-48,-11）的祭坛擦亮神灯，正式解锁永久飞毯与皇家星夜披风。',
         targetX: -48,
         targetZ: -11,
-        current: genieActivated && storyStage >= 3 ? 1 : 0,
+        current: st >= STAGE.TERRACE ? 1 : 0,
         target: 1,
-        completed: genieActivated && storyStage >= 3,
-        rewardText: '+100 金币 · 披风与飞毯'
+        completed: st >= STAGE.TERRACE,
+        rewardText: '+100 金币 · 永久飞毯 + 皇家披风'
       },
       {
-        id: 'm5_herb',
+        id: 'm6_royal_date',
         category: 'main',
-        title: '集市采集【星夜安眠草】',
-        description: '可在集市西侧草药商摊位挑选安眠星草用于智取魔法师（也可直赴白玉王宫高窗潜入、辨真灯或正面突破）。',
-        targetX: -11,
-        targetZ: 9,
-        current: hasHerb ? 1 : 0,
+        title: '星夜赴约 · 携公主双人魔毯夜游',
+        description:
+          '飞往王宫南侧二层阳台（12,-55）接公主同乘。依次穿过 5 道金色玫瑰光环：王宫→集市喷泉→商港灯塔→绿洲→回到王宫，完成定情。',
+        targetX: 12,
+        targetZ: -55,
+        current: st >= STAGE.DATE ? 1 : 0,
         target: 1,
-        completed: hasHerb,
-        rewardText: '+30 金币 · 安眠药草'
+        completed: st >= STAGE.DATE,
+        rewardText: '+140 金币 · 星月信物'
       },
       {
-        id: 'm6_palace',
+        id: 'm7_lamp_heist',
         category: 'main',
-        title: '白玉王宫智夺或力克神灯',
-        description: '登上北方白玉王宫：可选【智取】（用安眠草 / 乘飞毯高窗潜入 / 圣坛凝光辨真灯），或【正面突破】击败魔导师暗影！',
+        title: '新灯换旧灯 · 黑夜追踪',
+        description:
+          '回到集市触发失窃事件：调查香料商、吟游诗人与北口假铜灯推车，集齐 2 条以上线索后沿紫烟追踪至王宫。',
+        targetX: heistClues.size >= 2 ? 0 : 4,
+        targetZ: heistClues.size >= 2 ? -45 : -8,
+        current: heistClues.size,
+        target: 2,
+        completed: heistSolved || st >= STAGE.HEIST,
+        rewardText: '+90 金币 · 紫烟线索'
+      },
+      {
+        id: 'm8_day_night',
+        category: 'main',
+        title: '观星破障 · 昼夜筹备',
+        description:
+          '去西北古城星象遗迹找天文学家莱拉拨动【星象日晷】：白昼采【星夜安眠草】、拿【皇家送货腰牌】；星夜打开星图密道与夜风气流。',
+        targetX: RUINS_ANCHOR.sundial.x,
+        targetZ: RUINS_ANCHOR.sundial.z,
+        current: (dayPrepDone ? 1 : 0) + (nightPrepDone ? 1 : 0),
+        target: 2,
+        completed: dayPrepDone && nightPrepDone,
+        rewardText: '+110 金币 · 昼夜双态解禁'
+      },
+      {
+        id: 'm9_palace_breach',
+        category: 'main',
+        title: '突入白玉王宫庭院（四选一）',
+        description:
+          '四路破局：秘法击碎紫晶封印柱 / 星夜飞毯翻西高窗 / 白昼持皇家腰牌走正门 / 星夜从遗迹地底密道潜入。',
         targetX: 0,
-        targetZ: -61,
-        current: magicianAsleep || storyStage >= 5 ? 1 : 0,
+        targetZ: -49,
+        current: palaceRoutes.size,
         target: 1,
-        completed: magicianAsleep || storyStage >= 5,
-        rewardText: '+120 金币 · +100 EXP'
+        completed: palaceGateBreached || st >= STAGE.BREACH,
+        rewardText: '+120 金币 · 王宫通道'
       },
       {
-        id: 'm7_dawn',
+        id: 'm10_princess_coop',
         category: 'main',
-        title: '破晓露台共赏晨曦',
-        description: '来到王宫北侧雕花白玉长椅旁，与公主并肩迎接阿格拉巴的破晓。',
+        title: '藏宝殿里应外合',
+        description:
+          '击碎东偏殿（16,-68）的星光牢笼救出公主，再与她定计：有【星夜安眠草】就献上玫瑰安眠茶，否则由她敲锣引开魔法师 15 秒。',
+        targetX: 16,
+        targetZ: -68,
+        current: princessCoopDone ? 1 : princessRescued ? 1 : 0,
+        target: 1,
+        completed: princessCoopDone || st >= STAGE.COOP,
+        rewardText: '+100 金币 · 里应外合'
+      },
+      {
+        id: 'm11_boss_climax',
+        category: 'main',
+        title: '三灯辨真与魔导师决战',
+        description:
+          '圣坛并排三盏神灯：转过庭院两面青铜折射镜聚月光（或带壁画记忆在星夜辨认）。摸错会被紫焰反噬；识破真灯后可选安眠免战，或直面二阶段暗影巨像。',
+        targetX: 0,
+        targetZ: -67,
+        current: threeLampsSolved ? 1 : threeLampsRevealed ? 1 : 0,
+        target: 1,
+        completed: threeLampsSolved || st >= STAGE.LAMP_WON,
+        rewardText: '+200 金币 · 真神灯'
+      },
+      {
+        id: 'm12_dawn',
+        category: 'main',
+        title: '破晓露台与最后的心愿',
+        description:
+          '与公主并肩坐在王宫北侧白玉长椅（0,-73），许下最后一个愿望：释放灯神 / 祝福城邦 / 【隐藏】共赴沙漠尽头。',
         targetX: 0,
         targetZ: -73,
-        current: storyStage >= 6 ? 1 : 0,
+        current: st >= STAGE.FINALE ? 1 : 0,
         target: 1,
-        completed: storyStage >= 6,
-        rewardText: '+200 金币 · 终章明信片'
+        completed: st >= STAGE.FINALE,
+        rewardText: '+260 金币 · 8 张旅途明信片'
       },
       {
         id: 's1_fountain',
@@ -1836,7 +2964,7 @@ export async function createOpenWorld(
         id: 's3_shards',
         category: 'side',
         title: '【支线】星辉碎片收集家',
-        description: '收集散落在集市、绿洲、狮窟、露台与王宫的 12 枚黄金星辉碎片。',
+        description: '收集散落在集市、绿洲、狮窟、露台、王宫、商港、峡谷、遗迹与云海的 24 枚黄金星辉碎片。',
         targetX: nextShard ? nextShard.x : 0,
         targetZ: nextShard ? nextShard.z : 0,
         current: shardsCollected,
@@ -1903,6 +3031,54 @@ export async function createOpenWorld(
         target: 1,
         completed: shadowBossDefeated,
         rewardText: '+180 金币 · 传奇勇者'
+      },
+      {
+        id: 's9_delivery',
+        category: 'side',
+        title: '【支线】新月商港的送货腰牌',
+        description: '白昼前往新月商港码头找老水手，接下丝路运货委托，取得【皇家送货腰牌】。',
+        targetX: HARBOR_ANCHOR.sailor.x,
+        targetZ: HARBOR_ANCHOR.sailor.z,
+        current: hasRoyalBadge ? 1 : 0,
+        target: 1,
+        completed: hasRoyalBadge,
+        rewardText: '+60 金币 · 皇家送货腰牌'
+      },
+      {
+        id: 's10_skyrace',
+        category: 'side',
+        title: '【支线】云海浮岛金环竞速',
+        description: '乘飞毯穿过云海浮岛周围的 4 道高空金环，试试真正的立体飞行技术。',
+        targetX: SKY_ISLES[1].x,
+        targetZ: SKY_ISLES[1].z,
+        current: skyRaceCleared,
+        target: skyRaceItems.length,
+        completed: skyRaceCleared >= skyRaceItems.length,
+        rewardText: '+140 金币 · +120 EXP'
+      },
+      {
+        id: 's11_stars',
+        category: 'side',
+        title: '【支线】星夜观星者',
+        description: '在星夜拨动星象日晷，让古城遗迹的石柱星图与地底密道一同苏醒。',
+        targetX: RUINS_ANCHOR.sundial.x,
+        targetZ: RUINS_ANCHOR.sundial.z,
+        current: nightPrepDone ? 1 : 0,
+        target: 1,
+        completed: nightPrepDone,
+        rewardText: '+80 金币 · +70 EXP'
+      },
+      {
+        id: 's12_leader',
+        category: 'side',
+        title: '【战斗支线】击败沙盗头目赤巾哈桑',
+        description: '在枯骨峡谷商道路障处正面击败沙盗头目，为往来商旅夺回通行权。',
+        targetX: CANYON_ANCHOR.barricade.x,
+        targetZ: CANYON_ANCHOR.barricade.z,
+        current: banditLeaderDefeated ? 1 : 0,
+        target: 1,
+        completed: banditLeaderDefeated,
+        rewardText: '+120 金币 · +100 EXP'
       }
     ];
   }
@@ -1910,30 +3086,18 @@ export async function createOpenWorld(
   function refreshAutoTrackedMainQuest(): void {
     const quests = buildQuests();
     const cur = quests.find((q) => q.id === trackedQuestId);
-    const palaceDone = magicianAsleep || storyStage >= 5;
-
     // Never overwrite manual active side-quest tracking every frame.
-    if (cur && cur.category === 'side' && !cur.completed) {
-      return;
-    }
-
-    const dawnQuest = quests.find((q) => q.id === 'm7_dawn');
-    if (palaceDone && dawnQuest && !dawnQuest.completed) {
-      if (!cur || cur.completed || cur.category === 'main') {
-        trackedQuestId = 'm7_dawn';
-      }
-      return;
-    }
-
+    if (cur && cur.category === 'side' && !cur.completed) return;
     if (!cur || cur.completed) {
       const nextMain = quests.find((q) => q.category === 'main' && !q.completed);
       const nextSide = quests.find((q) => !q.completed);
-      trackedQuestId = nextMain?.id ?? nextSide?.id ?? 'm7_dawn';
+      trackedQuestId = nextMain?.id ?? nextSide?.id ?? 'm12_dawn';
     }
   }
 
   function saveNow(quiet = true): void {
     refreshAutoTrackedMainQuest();
+    if (comparisonMode) return;
     const quests = buildQuests();
     writeSaveData({
       version: 1,
@@ -1980,7 +3144,34 @@ export async function createOpenWorld(
       combatMode: combat?.mode ?? 'scimitar',
       banditsDefeated,
       sentinelsDefeated,
-      shadowBossDefeated
+      shadowBossDefeated,
+      storyVersion: 2,
+      banditRoadCleared,
+      roadClearedVia,
+      banditLeaderDefeated,
+      royalDateDone,
+      dateRingsCleared: dateRingsCleared.map((done, i) => (done ? i : -1)).filter((i) => i >= 0),
+      heistTriggered,
+      heistCluesFound: [...heistClues],
+      lampStolen: heistTriggered && !hasLamp,
+      dayPrepDone,
+      nightPrepDone,
+      sundialHour: skyAtmo.getWorldHour(),
+      palaceGateBreached,
+      palaceRoutesDone: [...palaceRoutes],
+      princessCoopDone,
+      coopPlan,
+      princessRescued,
+      threeLampsSolved,
+      colossusDefeated,
+      bossPhase: colossusDefeated ? 2 : bossSummoned ? 1 : 0,
+      finaleSeen,
+      unlockedPostcards: [...unlockedPostcards],
+      fateTreeVisited: [],
+      hasRoyalBadge,
+      hasStarToken,
+      ruinsSecretOpen,
+      skyIslandsVisited: loadedRegions.has('sky')
     });
     if (!quiet) {
       ctx.audio.playChime(2);
@@ -2019,6 +3210,40 @@ export async function createOpenWorld(
     banditsDefeated = saved.banditsDefeated ?? 0;
     sentinelsDefeated = saved.sentinelsDefeated ?? 0;
     shadowBossDefeated = Boolean(saved.shadowBossDefeated);
+    banditRoadCleared = Boolean(saved.banditRoadCleared) || storyStage >= STAGE.ROAD_CLEAR;
+    roadClearedVia = saved.roadClearedVia ?? null;
+    banditLeaderDefeated = Boolean(saved.banditLeaderDefeated);
+    royalDateDone = Boolean(saved.royalDateDone);
+    for (const idx of saved.dateRingsCleared ?? []) {
+      if (idx >= 0 && idx < dateRingsCleared.length) dateRingsCleared[idx] = true;
+    }
+    heistTriggered = Boolean(saved.heistTriggered) || storyStage >= STAGE.HEIST;
+    heistSolved = storyStage >= STAGE.HEIST;
+    heistClues.clear();
+    for (const clue of saved.heistCluesFound ?? []) {
+      if (clue === 'merchant' || clue === 'bard' || clue === 'cart') heistClues.add(clue);
+    }
+    dayPrepDone = Boolean(saved.dayPrepDone);
+    nightPrepDone = Boolean(saved.nightPrepDone);
+    ruinsSecretOpen = Boolean(saved.ruinsSecretOpen) || nightPrepDone;
+    palaceRoutes.clear();
+    for (const route of saved.palaceRoutesDone ?? []) {
+      if (route === 'magic' || route === 'window' || route === 'badge' || route === 'tunnel') palaceRoutes.add(route);
+    }
+    palaceGateBreached = Boolean(saved.palaceGateBreached) || storyStage >= STAGE.BREACH;
+    princessRescued = Boolean(saved.princessRescued) || storyStage >= STAGE.COOP;
+    princessCoopDone = Boolean(saved.princessCoopDone) || storyStage >= STAGE.COOP;
+    coopPlan = saved.coopPlan ?? null;
+    cageHits = princessRescued ? 2 : 0;
+    threeLampsSolved = Boolean(saved.threeLampsSolved) || storyStage >= STAGE.LAMP_WON;
+    threeLampsRevealed = threeLampsSolved || Boolean(saved.muralDiscovered);
+    colossusDefeated = Boolean(saved.colossusDefeated);
+    bossSummoned = false;
+    finaleSeen = Boolean(saved.finaleSeen) || storyStage >= STAGE.FINALE;
+    hasRoyalBadge = Boolean(saved.hasRoyalBadge);
+    hasStarToken = Boolean(saved.hasStarToken);
+    unlockedPostcards.clear();
+    for (const id of saved.unlockedPostcards ?? []) unlockedPostcards.add(id);
     combat?.setFirstBanditDone(banditsDefeated > 0);
     if (combat && saved.combatMode) {
       combat.mode = saved.combatMode;
@@ -2082,7 +3307,7 @@ export async function createOpenWorld(
           openCaveWishAfterLoad = true;
         }
       }
-    } else if (inCaveZone && hasLamp && (!hasCarpet || (!caveWindDone && !caveLightDone))) {
+    } else if (inCaveZone && hasLamp && storyStage < STAGE.ESCAPED) {
       // Legacy save inside cave after grabbing lamp: recover cleanly to lamp wish checkpoint
       caveChallengeActive = true;
       caveActiveWish = null;
@@ -2111,10 +3336,20 @@ export async function createOpenWorld(
     } else if (caveChallengeActive) {
       lampCaveModel.visible = false;
     }
-    if (storyStage >= 3) {
+    if (storyStage >= STAGE.LAMP) {
       magician.position.set(0, 2.8, -61);
       magician.rotation.y = 0;
     }
+    if (storyStage >= STAGE.TERRACE) {
+      genieActivated = true;
+      genie.visible = true;
+      genie.position.set(-49, 3.8, -15);
+      genie.rotation.y = Math.PI * 0.3;
+      lampShrineModel.visible = true;
+    }
+    if (heistTriggered && !heistSolved) skyAtmo.setWorldHour(22.5);
+    placePrincessForStage();
+    syncStoryVisuals();
     for (const idx of saved.shardsCollected ?? []) {
       if (shards[idx] && !shards[idx].collected) {
         shards[idx].collected = true;
@@ -2339,6 +3574,7 @@ export async function createOpenWorld(
         hp: Math.round(combat?.playerHp ?? 100),
         maxHp: combat?.playerMaxHp ?? 100,
         combatMode: combat?.mode ?? 'scimitar',
+        skillCooldowns: combat?.getSkillCooldowns(),
         activeBoss: combat?.getClosestActiveBoss() ?? null,
         hasRing,
         hasLamp,
@@ -2350,7 +3586,11 @@ export async function createOpenWorld(
         stamina: body.stamina,
         mood: skyAtmo.getMood(),
         timeLabel: skyAtmo.getTimeLabel(),
-        clockPhase: skyAtmo.getClockPhase()
+        clockPhase: skyAtmo.getClockPhase(),
+        storyStage,
+        heistActive: heistTriggered && !heistSolved,
+        dateFlightActive,
+        hasRoyalBadge
       },
       {
         playerX: aladdin.position.x,
@@ -2473,11 +3713,11 @@ export async function createOpenWorld(
       caveLightDone = true;
     }
     hasLamp = true;
-    hasCarpet = true;
-    hasCape = true;
-    ctx.state.hasRoyalOutfit = true;
-    storyStage = Math.max(storyStage, 3);
-    if (!magicianAsleep && storyStage < 5) {
+    // IMPORTANT: the cave carpet is a "灯神临时召唤态" only. Permanent carpet +
+    // royal cape are granted later at the Moonlight Terrace (m5), which fixes the
+    // old bug where exiting the cave already unlocked everything.
+    storyStage = Math.max(storyStage, STAGE.ESCAPED);
+    if (!magicianAsleep && storyStage < STAGE.LAMP_WON) {
       magician.position.set(0, 2.8, -61);
       magician.rotation.y = 0;
     }
@@ -2492,6 +3732,7 @@ export async function createOpenWorld(
 
     if (route === 'wind') {
       flying = true;
+      hasCarpet = false;
       aladdin.position.set(55, 11.8, -16);
       aladdin.rotation.y = -Math.PI / 2;
       carpetCruiseY = 11.8;
@@ -2511,6 +3752,14 @@ export async function createOpenWorld(
     pendingCavePostcardRoute = route;
     updateUI(0);
     saveNow(true);
+    window.setTimeout(() => {
+      if (!hasCarpet) {
+        flying = false;
+        hasCape = false;
+        syncPlayerEquipment();
+        notify('✦ 临时的灯神飞毯化作青蓝星尘收回灯中。魔毯的力量尚未完全觉醒，带上神灯前往西方月光露台唤醒灯神吧！', 6000);
+      }
+    }, route === 'wind' ? 1500 : 700);
     openCavePostcardModalForRoute(route);
   }
 
@@ -2551,8 +3800,8 @@ export async function createOpenWorld(
     sittingOnBench = false;
     flying = false;
     hasRing = true;
-    storyStage = Math.max(storyStage, 1);
-    skyAtmo.setMood('dusk');
+    storyStage = Math.max(storyStage, STAGE.RING);
+    skyAtmo.setWorldHour(17.5);
     ctx.audio.startAmbient('mystic');
     if (hasLamp) {
       startCaveReplayCheckpoint();
@@ -2604,7 +3853,7 @@ export async function createOpenWorld(
         ctx.state.hasRoyalOutfit = true;
         ctx.audio.playSummon();
         ctx.audio.playVoice('genie_wish_cape', '披风已系于双肩！微风掠过时它会随你的身姿起舞！');
-        ctx.ui.showSubtitle('“披风已系于双肩！微风掠过时它会随你的身姿起舞。”', 3500);
+        notify('“披风已系于双肩！微风掠过时它会随你的身姿起舞。”再许下飞毯之愿吧。', 3800);
       } else {
         wishDoneCarpet = true;
         hasCarpet = true;
@@ -2614,12 +3863,16 @@ export async function createOpenWorld(
         carpetCruiseY = Math.max(aladdin.position.y + 2.2, 6);
         ctx.audio.playSummon();
         ctx.audio.playVoice('genie_wish_carpet', '波斯飞毯已认你为主人！点击右下角飞毯图标可随时起降！');
-        ctx.ui.showSubtitle('“波斯飞毯已认你为主人！点击右下角飞毯图标可随时起降。”', 3600);
+        notify('“波斯飞毯已认你为主人！”点击右下角飞毯图标可随时起降。王宫南阳台的公主正等着星夜。', 4600);
       }
       syncPlayerEquipment();
-      storyStage = Math.max(storyStage, 3);
       magician.position.set(0, 2.8, -61);
       magician.rotation.y = 0;
+      if (hasCarpet || wishDoneCarpet) {
+        setStoryStage(STAGE.TERRACE);
+        grantReward(100, 90);
+      }
+      saveNow(true);
     });
   }
 
@@ -2635,12 +3888,12 @@ export async function createOpenWorld(
       onTrigger: () => {
         interactAnimTimer = 0.7;
         hasRing = true;
-        storyStage = 1;
         grantReward(30, 40);
+        setStoryStage(STAGE.RING);
         saveNow();
         ctx.audio.playChime(2);
         ctx.audio.playVoice('magician_bazaar');
-        ctx.ui.showSubtitle('神秘“叔叔”：“收下这枚守护魔戒，去东方沙漠的巨狮洞窟替我取回旧油灯！”', 4500);
+        ctx.ui.showSubtitle('神秘“叔叔”：“收下这枚守护魔戒，去东方沙漠的巨狮洞窟替我取回旧油灯！”', 4500, 'magician');
       }
     },
     {
@@ -2657,7 +3910,7 @@ export async function createOpenWorld(
           ? '阿米尔：“喷泉的星愿已传遍阿格拉巴的夜风，谢谢你！”'
           : '阿米尔：“听说向中央土耳其蓝喷泉许愿，天上的飞鸟与商旅都会得到祝福，快去试试吧！”';
         ctx.audio.playVoice(fountainWished ? 'npc_bard_done' : 'npc_bard', msg);
-        ctx.ui.showSubtitle(msg, 3600);
+        ctx.ui.showSubtitle(msg, 3600, 'bard');
       }
     },
     {
@@ -2678,14 +3931,14 @@ export async function createOpenWorld(
           ctx.audio.playSummon();
           const msg = '香料商：“太感谢了！这匣珍贵番红花差点随沙暴流走！（+90金币 / +70 EXP）”';
           ctx.audio.playVoice('npc_merchant_thanks', msg);
-          ctx.ui.showSubtitle(msg, 3800);
+          ctx.ui.showSubtitle(msg, 3800, 'merchant');
         } else {
           ctx.audio.playChime(1.6);
           const msg = spiceDelivered
             ? '香料商：“西摊的【星夜安眠草】随时为你备好，祝你顺利取回神灯！”'
             : '香料商：“我那盒番红花被装进铜箱落在东南绿洲码头北岸了（x=41, z=6.5），帮我找回重重有赏！”';
           ctx.audio.playVoice(spiceDelivered ? 'npc_merchant_done' : 'npc_merchant', msg);
-          ctx.ui.showSubtitle(msg, 3800);
+          ctx.ui.showSubtitle(msg, 3800, 'merchant');
         }
       }
     },
@@ -2704,7 +3957,7 @@ export async function createOpenWorld(
           ? `哈桑：“你驾驭魔毯穿过 ${ringsCleared}/6 道云霄光环的英姿真令人赞叹！”`
           : '哈桑：“传说奇迹狮窟里的神灯守护着千年飞毯，只有勇敢向灯神许愿的人才能驾驭它。”';
         ctx.audio.playVoice(hasCarpet ? 'npc_weaver_carpet' : 'npc_weaver', msg);
-        ctx.ui.showSubtitle(msg, 3600);
+        ctx.ui.showSubtitle(msg, 3600, 'weaver');
       }
     },
     {
@@ -2724,7 +3977,7 @@ export async function createOpenWorld(
         ctx.audio.playChime(1.9);
         const msg = '摆渡老人：“往东北走就是巨狮石门，石门落下时别慌，洞里藏着风和光两条生路！”';
         ctx.audio.playVoice('npc_ferryman', msg);
-        ctx.ui.showSubtitle(msg, 4200);
+        ctx.ui.showSubtitle(msg, 4200, 'ferryman');
       }
     },
     {
@@ -2740,7 +3993,7 @@ export async function createOpenWorld(
         ctx.audio.playChime(2.4);
         const msg = `天文学家莱拉：“此刻天色正值【${skyAtmo.getTimeLabel()}】，日夜星辰都在阿格拉巴上空流转。”`;
         ctx.audio.playVoice(skyAtmo.getClockPhase() === 'night' ? 'npc_astronomer_night' : 'npc_astronomer', msg);
-        ctx.ui.showSubtitle(msg, 3800);
+        ctx.ui.showSubtitle(msg, 3800, 'astronomer');
       }
     },
     ...[guard1, guard2].map((g, gi) => ({
@@ -2760,7 +4013,7 @@ export async function createOpenWorld(
             ? '王宫卫士：“王宫戒备森严，只有真正的勇者才配踏上白玉阶梯！”'
             : '王宫卫士：“听闻绿洲商道近来有沙盗出没，出门多加小心！”';
         ctx.audio.playVoice(gi === 0 ? 'npc_guard_1' : 'npc_guard_2', msg);
-        ctx.ui.showSubtitle(msg, 3400);
+        ctx.ui.showSubtitle(msg, 3400, { portrait: 'guard', name: gi === 0 ? '王宫卫士塔里克' : '王宫卫士卡里姆' });
       }
     })),
     ...citizenClones.map((c, ci) => ({
@@ -2782,7 +4035,7 @@ export async function createOpenWorld(
         ];
         const [vid, msg] = lines[ci % lines.length];
         ctx.audio.playVoice(vid, msg);
-        ctx.ui.showSubtitle(msg, 3400);
+        ctx.ui.showSubtitle(msg, 3400, citizenSpeakers[ci % citizenSpeakers.length]);
       }
     })),
     ...chestSpots.map(([cx, cz], idx) => ({
@@ -2805,11 +4058,11 @@ export async function createOpenWorld(
           saffronFound = true;
           const msg = '开启绿洲宝箱，获得 +40 金币并找回了香料商遗落的【番红花香料匣】！';
           ctx.audio.playVoice('aladdin_chest', msg);
-          ctx.ui.showSubtitle(msg, 4000);
+          ctx.ui.showSubtitle(msg, 4000, 'aladdin');
         } else {
           const msg = '打开秘宝铜箱！获得 +40 金币、+35 EXP！';
           ctx.audio.playVoice('aladdin_chest', msg);
-          ctx.ui.showSubtitle(msg, 2800);
+          ctx.ui.showSubtitle(msg, 2800, 'aladdin');
         }
         saveNow();
       }
@@ -2834,11 +4087,11 @@ export async function createOpenWorld(
           saveNow();
           const msg = '✦ 喷泉星愿达成！水光映出星河，生命已恢复满格，获得 +45 金币、+40 EXP！';
           ctx.audio.playVoice('aladdin_fountain', msg);
-          ctx.ui.showSubtitle(msg, 3400);
+          ctx.ui.showSubtitle(msg, 3400, 'aladdin');
         } else {
           const msg = '喷泉水光荡漾，清凉的水汽映出整座城邦的星河倒影（生命已恢复满格）。';
           ctx.audio.playVoice('aladdin_fountain', msg);
-          ctx.ui.showSubtitle(msg, 2600);
+          ctx.ui.showSubtitle(msg, 2600, 'aladdin');
         }
       }
     },
@@ -2857,7 +4110,7 @@ export async function createOpenWorld(
         ctx.audio.playChime(1.5);
         const msg = '你从香料商摊挑出了带着淡淡紫罗兰香气的【星夜安眠草】！';
         ctx.audio.playVoice('aladdin_herb', msg);
-        ctx.ui.showSubtitle(msg, 3200);
+        ctx.ui.showSubtitle(msg, 3200, 'merchant');
       }
     },
     {
@@ -2872,7 +4125,7 @@ export async function createOpenWorld(
         hasLamp = true;
         lampCaveModel.visible = false;
         lampShrineModel.visible = true;
-        storyStage = Math.max(storyStage, 2);
+        setStoryStage(STAGE.LAMP);
         caveChallengeActive = true;
         caveActiveWish = null;
         caveNeedWish = true;
@@ -2888,7 +4141,7 @@ export async function createOpenWorld(
         rubProgress = 0;
         ctx.input.rubActive = true;
         ctx.ui.showRubOverlay(true, 0);
-        ctx.ui.showSubtitle('石门轰然落下！魔法师把你锁在了狮窟内！快擦拭手中的旧油灯！', 4600);
+        ctx.ui.showSubtitle('石门轰然落下！魔法师把你锁在了狮窟内！快擦拭手中的旧油灯！', 4600, 'magician');
       }
     },
     {
@@ -2916,7 +4169,7 @@ export async function createOpenWorld(
         interactAnimTimer = 0.5;
         if (mirror1Step % 8 === 2) {
           ctx.audio.playMirrorLock();
-          ctx.ui.showSubtitle('✔ 古镜 #1 已锁定！顺着青绿光束前往东北侧第二面青铜古镜。', 3000);
+          ctx.ui.showSubtitle('✔ 古镜 #1 已锁定！顺着青绿光束前往东北侧第二面青铜古镜。', 3000, 'aladdin');
           return;
         }
         mirror1Step = (mirror1Step + 1) % 8;
@@ -2928,10 +4181,10 @@ export async function createOpenWorld(
           saveNow(true);
           const msg = '✦ 古镜 #1 光束锁定命中东北第二面铜镜！再去转动古镜 #2！';
           ctx.audio.playVoice('aladdin_mirror1_lock', msg);
-          ctx.ui.showSubtitle(msg, 3400);
+          ctx.ui.showSubtitle(msg, 3400, 'aladdin');
         } else {
           ctx.audio.playChime(1.4);
-          ctx.ui.showSubtitle(`转动青铜古镜 #1（还差 ${(2 - mirror1Step + 8) % 8} 次锁定目标）`, 2200);
+          ctx.ui.showSubtitle(`转动青铜古镜 #1（还差 ${(2 - mirror1Step + 8) % 8} 次锁定目标）`, 2200, 'aladdin');
         }
       }
     },
@@ -2948,7 +4201,7 @@ export async function createOpenWorld(
         interactAnimTimer = 0.5;
         if (mirror2Step % 8 === 2) {
           ctx.audio.playMirrorLock();
-          ctx.ui.showSubtitle('✔ 双镜已锁定！顺着星光石阶前往壁画与西侧金色暗门。', 3200);
+          ctx.ui.showSubtitle('✔ 双镜已锁定！顺着星光石阶前往壁画与西侧金色暗门。', 3200, 'aladdin');
           return;
         }
         mirror2Step = (mirror2Step + 1) % 8;
@@ -2961,10 +4214,10 @@ export async function createOpenWorld(
           saveNow(true);
           const msg = '✦ 月牙符文被光束点燃！顺着发光石阶去看壁画并从西侧金色暗门出去！';
           ctx.audio.playVoice('aladdin_mirror2_lock', msg);
-          ctx.ui.showSubtitle(msg, 4600);
+          ctx.ui.showSubtitle(msg, 4600, 'aladdin');
         } else {
           ctx.audio.playChime(1.6);
-          ctx.ui.showSubtitle(`转动青铜古镜 #2（还差 ${(2 - mirror2Step + 8) % 8} 次锁定东北月牙石壁）`, 2200);
+          ctx.ui.showSubtitle(`转动青铜古镜 #2（还差 ${(2 - mirror2Step + 8) % 8} 次锁定东北月牙石壁）`, 2200, 'aladdin');
         }
       }
     },
@@ -2983,7 +4236,7 @@ export async function createOpenWorld(
         ctx.audio.playVoice('genie_light_mural');
         updateUI(0);
         saveNow(true);
-        ctx.ui.showSubtitle('✦ 你照亮了密室壁画！顺着壁画西侧发光地砖，穿过金色暗门走出狮窟！', 4600);
+        ctx.ui.showSubtitle('✦ 你照亮了密室壁画！顺着壁画西侧发光地砖，穿过金色暗门走出狮窟！', 4600, 'genie');
       }
     },
     {
@@ -3003,7 +4256,7 @@ export async function createOpenWorld(
       pos: new THREE.Vector3(-48, 3.8, -11),
       radius: 4.6,
       mesh: genieActivated ? genie : shrineTable,
-      enabled: () => storyStage >= 2,
+      enabled: () => storyStage >= STAGE.LAMP,
       onTrigger: () => {
         interactAnimTimer = 0.7;
         if (!genieActivated) {
@@ -3019,165 +4272,444 @@ export async function createOpenWorld(
     },
     {
       id: 'prop_palace_tactics_notice',
-      label: '✦ 查看王宫破局抉择：【智取】或【正面突破】',
-      pos: new THREE.Vector3(0, 2.8, -51.5),
-      radius: 4.6,
-      mesh: palaceRamp,
-      enabled: () => storyStage >= 3 && storyStage <= 4 && !magicianAsleep,
+      label: '✦ 查看王宫四路破局：秘法 / 高窗 / 腰牌 / 密道',
+      pos: new THREE.Vector3(0, 2.8, -31),
+      radius: 5.0,
+      mesh: plazaDisc,
+      enabled: () => storyStage >= STAGE.DAYNIGHT && !palaceGateBreached,
       onTrigger: () => {
         interactAnimTimer = 0.5;
         ctx.audio.playChime(1.8);
-        ctx.ui.showSubtitle(
-          hasHerb
-            ? '✦ 王宫抉择：【智取】可找魔法师用星夜安眠草、乘飞毯潜入西侧高窗或圣坛凝光辨真灯；【正面突破】可直接按攻击键击败魔导师暗影！'
-            : '✦ 王宫抉择：【智取】乘飞毯从西侧高窗潜入 / 圣坛星光辨真灯 / 回集市采安眠草；【正面突破】直接攻击击败魔导师暗影！',
-          4800
+        notify(
+          `✦ 王宫四路破局：① 秘法击碎两座紫晶封印柱（${[...palaceRoutes].includes('magic') ? '✔' : '未'}） ② 星夜飞毯翻西高窗 ③ 白昼持【皇家送货腰牌】${hasRoyalBadge ? '（已有）' : '（未持）'}走正门 ④ 星夜解开遗迹星柱从地底密道潜入。`,
+          6200
         );
       }
     },
+    /* ---------------- m2 商道封锁 ---------------- */
     {
-      id: 'prop_palace_window_stealth',
-      label: '✦ 【智取·高窗奇袭】借风从高窗潜入藏宝殿夺灯',
-      pos: new THREE.Vector3(-15, 10.5, -75),
-      radius: 5.2,
-      mesh: princess,
-      enabled: () => flying && storyStage >= 3 && storyStage <= 4 && !magicianAsleep,
-      onTrigger: () => {
-        interactAnimTimer = 0.8;
-        flying = false;
-        magicianAsleep = true;
-        storyStage = 5;
-        hasLamp = true;
-        aladdin.position.set(0, 2.9, -65);
-        aladdin.rotation.y = Math.PI;
-        alignBehindPlayerCamera();
-        syncPlayerEquipment();
-        skyAtmo.setMood('dawn');
-        updateUI(lastElapsed);
-        ctx.audio.playSummon();
-        saveNow();
-        const msg = '✦ 借风奇袭成功！你从高窗悄然滑入藏宝殿背身夺回了神灯！去北方露台见公主吧！';
-        ctx.audio.playVoice('aladdin_palace_stealth', msg);
-        ctx.ui.showSubtitle(msg, 4400);
-      }
-    },
-    {
-      id: 'prop_palace_lamps_reveal',
+      id: 'prop_barricade',
       get label() {
-        return palaceTruthRevealed ? '✦ 【智取·夺回真灯】拾起星光映出的真神灯' : '✦ 【智取·星光辨灯】凝聚星光辨认三盏真假神灯';
+        return banditRoadCleared ? '检查已拆除的沙盗路障' : '✦ 清除沙盗路障（正面迎战沙盗头目）';
       },
-      pos: new THREE.Vector3(0, 3.5, -67),
-      radius: 4.2,
-      mesh: palaceAltLamps[1],
-      enabled: () => storyStage >= 3 && storyStage <= 4 && !magicianAsleep,
+      pos: new THREE.Vector3(CANYON_ANCHOR.barricade.x, barricadeGroundY + 1.0, CANYON_ANCHOR.barricade.z),
+      radius: 6.5,
+      mesh: barricadeHolder,
+      enabled: () => !banditRoadCleared,
       onTrigger: () => {
-        interactAnimTimer = 0.7;
-        if (!palaceTruthRevealed) {
-          palaceTruthRevealed = true;
-          syncCaveVisuals();
-          ctx.audio.playMirrorLock();
-          skyAtmo.spawnDust(0, 4.0, -67, 16, true);
-          const msg = '✦ 星光映出了风铃同源的青蓝灵韵！中央那盏才是真神灯，再次互动即可夺回！';
-          ctx.audio.playVoice('aladdin_palace_reveal', msg);
-          ctx.ui.showSubtitle(msg, 3800);
-        } else {
-          magicianAsleep = true;
-          storyStage = 5;
-          hasLamp = true;
-          syncPlayerEquipment();
-          skyAtmo.setMood('dawn');
-          updateUI(lastElapsed);
-          ctx.audio.playSummon();
-          saveNow();
-          const msg = '✦ 智辨真灯成功！魔法师大惊失措溃退，破晓照亮王宫，快去北方露台与公主相会！';
-          ctx.audio.playVoice('aladdin_palace_win', msg);
-          ctx.ui.showSubtitle(msg, 4400);
-        }
-      }
-    },
-    {
-      id: 'npc_magician_palace',
-      get label() {
-        return hasHerb
-          ? '✦ 【智取·安眠药草】用星夜安眠草迷晕魔法师夺灯'
-          : '⚔ 【正面突破】迎战魔导师暗影（或改走圣坛辨灯/西侧高窗智取）';
-      },
-      pos: new THREE.Vector3(0, 2.8, -61),
-      radius: 4.8,
-      mesh: magician,
-      enabled: () => storyStage >= 3 && storyStage <= 4 && !magicianAsleep,
-      onTrigger: () => {
-        interactAnimTimer = 0.8;
-        if (!hasHerb) {
-          ctx.audio.playRumble();
-          ctx.audio.playVoice('magician_palace_alert');
-          aladdin.position.z += 3.2;
-          skyAtmo.spawnDust(0, 3.5, -60, 12, false);
-          ctx.ui.showSubtitle(
-            '魔法师警觉地挥退了你！正面突破请直接攻击击败魔导师暗影；智取可回集市采【星夜安眠草】、飞向西侧高窗或前去圣坛辨真灯！',
-            4800
-          );
+        interactAnimTimer = 0.6;
+        if (combat.getBanditLeaderAlive()) {
+          notify('赤巾哈桑就在路障后守着！用弯刀、格斗或秘法击倒他（或去商港买暗号绕行）。', 3600);
           return;
         }
-        magicianAsleep = true;
-        storyStage = 5;
-        hasLamp = true;
-        syncPlayerEquipment();
-        skyAtmo.setMood('dawn');
-        updateUI(lastElapsed);
-        ctx.audio.playSummon();
-        ctx.audio.playVoice('magician_sleep');
-        skyAtmo.spawnDust(0, 3.8, -61, 16, true);
-        saveNow();
-        ctx.ui.showSubtitle('魔法师闻到紫罗兰安眠草沉沉睡去！晨曦照亮白玉王宫，快去北方露台与公主相会！', 4400);
+        combat.spawnBanditLeader(CANYON_ANCHOR.barricade.x + 5.5, CANYON_ANCHOR.barricade.z - 3);
+        ctx.audio.playTelegraphAlert();
+        notify('✦ 赤巾哈桑拔出双弯刀：“想过这条道？先问问我的刀！”——击败他即可拆除路障。', 4600);
       }
     },
     {
-      id: 'npc_princess_bench',
-      label: '坐在白玉长椅旁赏破晓云海',
-      pos: new THREE.Vector3(0, 2.8, -73),
+      id: 'npc_sailor_harbor',
+      get label() {
+        if (!banditRoadCleared && !hasRoyalBadge) return '向新月商港老水手打听（可买暗号绕行）';
+        if (!hasRoyalBadge) return '接下丝路运货委托 · 取得皇家送货腰牌';
+        return '与老水手闲聊';
+      },
+      pos: sailorNpc.position.clone(),
       radius: 4.6,
-      mesh: princess,
+      mesh: sailorNpc,
       enabled: () => true,
+      onTrigger: () => {
+        interactAnimTimer = 0.65;
+        const passDay = skyAtmo.getClockPhase() === 'day' || dayPrepDone;
+        // Day-time delivery commission (m8 prep + s9)
+        if (!hasRoyalBadge && storyStage >= STAGE.HEIST) {
+          if (!passDay) {
+            notify('老水手：“腰牌要等白昼才盖得上王室印——去拨日晷吧，孩子。”', 3600);
+            return;
+          }
+          hasRoyalBadge = true;
+          grantReward(60, 55);
+          ctx.audio.playSummon();
+          notify('✦ 你接过【皇家送货腰牌】：白昼可凭它在王宫正门大摇大摆走进庭院。', 4600);
+          saveNow(true);
+          return;
+        }
+        if (!banditRoadCleared && !hasRoyalBadge) {
+          if (gold >= 60) {
+            gold -= 60;
+            grantReward(0, 30);
+            hasRoyalBadge = true;
+            clearBanditRoad('harbor');
+            notify('✦ 老水手收下 60 金币，塞给你【沙盗暗号布条】：从崖壁小舟绕过去，路障那里会放行。', 5000);
+          } else {
+            notify(`老水手：“暗号布条要 60 金币，你现在只有 ${gold}。也可以直接去峡谷打穿路障。”`, 4000);
+          }
+          saveNow(true);
+          return;
+        }
+        ctx.audio.playChime(1.6);
+        notify('老水手：“顺着丝路一路向北，就是那座白玉王宫。别在夜里靠近西墙——那里有风。”', 3800);
+      }
+    },
+    /* ---------------- m5 露台正式赐毯 ---------------- */
+    {
+      id: 'prop_terrace_altar',
+      get label() {
+        return wishDoneCarpet ? '在露台祭坛回味第一愿望' : '✦ 登上祭坛 · 正式许下第一愿望（永久飞毯 + 皇家披风）';
+      },
+      pos: new THREE.Vector3(-48, 3.8, -11),
+      radius: 5.2,
+      mesh: shrineTable,
+      enabled: () => storyStage === STAGE.ESCAPED,
+      onTrigger: () => {
+        interactAnimTimer = 0.7;
+        if (!genieActivated) {
+          genieActivated = true;
+          genie.visible = true;
+        }
+        genie.position.set(-49, 3.8, -15);
+        showGenieWishDialog();
+      }
+    },
+    /* ---------------- m6 双人夜游 ---------------- */
+    {
+      id: 'npc_princess_balcony',
+      get label() {
+        if (dateFlightActive) return '（公主正与你同乘魔毯）';
+        if (royalDateDone) return '与公主在南阳台叙旧';
+        return '✦ 邀请公主同乘魔毯 · 星夜夜游';
+      },
+      get pos() {
+        return princess.position.clone();
+      },
+      radius: 5.0,
+      mesh: princess,
+      enabled: () => storyStage >= STAGE.TERRACE && storyStage < STAGE.COOP && !dateFlightActive,
+      onTrigger: () => {
+        interactAnimTimer = 0.7;
+        if (royalDateDone) {
+          ctx.audio.playChime(2.0);
+          notify('公主：“那天晚上的星，我全记住了。”', 3200);
+          return;
+        }
+        if (!hasCarpet) {
+          notify('公主：“你的魔毯还没真正醒来呢——先去西边那座月光露台吧。”', 3400);
+          return;
+        }
+        startRoyalDate();
+      }
+    },
+    /* ---------------- m7 神灯失窃调查 ---------------- */
+    {
+      id: 'prop_fake_cart',
+      label: '调查假铜灯推车（找出紫晶碎屑）',
+      pos: new THREE.Vector3(4, 0.9, -8),
+      radius: 4.2,
+      mesh: cartHolder,
+      enabled: () => heistTriggered && !heistSolved,
+      onTrigger: () => {
+        interactAnimTimer = 0.6;
+        cartCrystal.visible = true;
+        skyAtmo.spawnDust(4.6, 0.6, -8.6, 18, true);
+        collectHeistClue('cart', '推车底下散落着一颗紫色魔晶碎屑，还有一串向王宫延伸的紫烟脚印。');
+        heistTrail.visible = true;
+      }
+    },
+    /* ---------------- m8 星象日晷 ---------------- */
+    {
+      id: 'prop_sundial',
+      get label() {
+        return `✦ 拨动星辰时钟（当前 ${skyAtmo.getTimeLabel()}）`;
+      },
+      pos: new THREE.Vector3(RUINS_ANCHOR.sundial.x, 3.0, RUINS_ANCHOR.sundial.z),
+      radius: 5.2,
+      mesh: plazaDisc,
+      enabled: () => storyStage >= STAGE.HEIST,
+      onTrigger: () => {
+        interactAnimTimer = 0.5;
+        ctx.audio.playChime(2.6);
+        openSundialPanel();
+      }
+    },
+    {
+      id: 'prop_ruins_hatch',
+      get label() {
+        return nightPrepDone ? '✦ 从星图密道潜入王宫内庭（路线四）' : '石盖纹路是死的 —— 夜晚再来';
+      },
+      pos: new THREE.Vector3(RUINS_ANCHOR.hatch.x, 1.6, RUINS_ANCHOR.hatch.z),
+      radius: 4.4,
+      mesh: plazaDisc,
+      enabled: () => storyStage >= STAGE.DAYNIGHT && !palaceRoutes.has('tunnel'),
+      onTrigger: () => {
+        interactAnimTimer = 0.6;
+        if (!nightPrepDone) {
+          notify('密道需要星夜星图的星线才能唤醒——拨日晷到【星夜潜行】。', 3600);
+          return;
+        }
+        flying = false;
+        aladdin.position.set(16, 2.95, -68.5);
+        aladdin.rotation.y = Math.PI;
+        body.vx = body.vy = body.vz = 0;
+        alignBehindPlayerCamera(0.24);
+        completePalaceBreach('tunnel');
+      }
+    },
+    /* ---------------- m9 四路破局 ---------------- */
+    {
+      id: 'prop_barrier_pillar_0',
+      label: '✦ 【路线一】秘法击碎紫晶封印柱',
+      get pos() {
+        return barrierPillars[0].group.position.clone().setY(barrierPillars[0].group.position.y + 2.0);
+      },
+      radius: 4.6,
+      mesh: barrierPillars[0].group,
+      enabled: () => storyStage >= STAGE.DAYNIGHT && !barrierPillars[0].destroyed,
+      onTrigger: () => hitBarrierPillar(0)
+    },
+    {
+      id: 'prop_barrier_pillar_1',
+      label: '✦ 【路线一】秘法击碎紫晶封印柱',
+      get pos() {
+        return barrierPillars[1].group.position.clone().setY(barrierPillars[1].group.position.y + 2.0);
+      },
+      radius: 4.6,
+      mesh: barrierPillars[1].group,
+      enabled: () => storyStage >= STAGE.DAYNIGHT && !barrierPillars[1].destroyed,
+      onTrigger: () => hitBarrierPillar(1)
+    },
+    {
+      id: 'prop_palace_window_stealth',
+      label: '✦ 【路线二】夜风高窗 · 乘飞毯翻入王宫',
+      pos: new THREE.Vector3(-15, 10.5, -75),
+      radius: 6.0,
+      mesh: barricadeHolder,
+      enabled: () => storyStage >= STAGE.DAYNIGHT && !palaceRoutes.has('window'),
+      onTrigger: () => {
+        interactAnimTimer = 0.8;
+        if (!nightPrepDone) {
+          notify('西高窗只有星夜才会有夜风气流托住魔毯——先把日晷拨到【星夜潜行】。', 4000);
+          return;
+        }
+        if (!flying) {
+          notify('需要先召唤魔毯腾空，再飞向西侧高窗（-15, 10.5, -75）。', 3400);
+          return;
+        }
+        flying = false;
+        aladdin.position.set(0, 2.9, -66);
+        aladdin.rotation.y = Math.PI;
+        body.vx = body.vy = body.vz = 0;
+        alignBehindPlayerCamera(0.24);
+        completePalaceBreach('window');
+      }
+    },
+    {
+      id: 'npc_guard_gate',
+      label: '✦ 【路线三】向正门卫士出示皇家送货腰牌',
+      get pos() {
+        return guard1.position.clone().setY(2.8);
+      },
+      radius: 4.4,
+      mesh: guard1,
+      enabled: () => storyStage >= STAGE.DAYNIGHT && !palaceRoutes.has('badge'),
+      onTrigger: () => {
+        interactAnimTimer = 0.6;
+        if (!hasRoyalBadge) {
+          ctx.audio.playVoice('npc_guard_1');
+          notify('卫士：“没有王室腰牌？退回去！”（白昼在商港找老水手接运货委托可得腰牌）', 4000);
+          return;
+        }
+        aladdin.position.set(0, 2.95, -52);
+        body.vx = body.vy = body.vz = 0;
+        alignBehindPlayerCamera(0.24);
+        completePalaceBreach('badge');
+      }
+    },
+    /* ---------------- m10 偏殿协作 ---------------- */
+    {
+      id: 'prop_cage_prism',
+      label: '✦ 击碎星光牢笼 · 救出公主',
+      pos: new THREE.Vector3(16, 3.4, -68),
+      radius: 4.4,
+      mesh: cageGroup,
+      enabled: () => storyStage >= STAGE.BREACH && !princessRescued,
+      onTrigger: () => {
+        interactAnimTimer = 0.5;
+        cageHits += 1;
+        ctx.audio.playChime(1.4 + cageHits * 0.4);
+        if (cageHits >= 3) {
+          freePrincessFromCage();
+        } else {
+          notify(`牢笼的金框嗡鸣了一下（${cageHits}/3）——再来两次就能震碎它！`, 2800);
+        }
+      }
+    },
+    {
+      id: 'npc_princess_coop',
+      get label() {
+        if (!princessRescued) return '（先去东侧偏殿救出公主）';
+        if (princessCoopDone) return '与公主并肩走向圣坛';
+        return hasHerb ? '✦ 与公主定计：献上玫瑰安眠茶' : '✦ 与公主定计：让她敲锣引开魔法师';
+      },
+      get pos() {
+        return princess.position.clone();
+      },
+      radius: 4.4,
+      mesh: princess,
+      enabled: () => princessRescued && !princessCoopDone,
+      onTrigger: () => {
+        interactAnimTimer = 0.6;
+        completePrincessCoop(hasHerb ? 'tea' : 'gong');
+      }
+    },
+    /* ---------------- m11 三灯辨真 ---------------- */
+    {
+      id: 'prop_lamp_mirror_1',
+      label: '转动王宫左镜 · 折射月光',
+      get pos() {
+        return altarMirror1.position.clone().setY(altarMirror1.position.y + 1.2);
+      },
+      radius: 4.2,
+      mesh: altarMirror1,
+      enabled: () => storyStage >= STAGE.COOP && !threeLampsRevealed,
+      onTrigger: () => {
+        interactAnimTimer = 0.4;
+        lampMirror1Step = (lampMirror1Step + 1) % 8;
+        altarMirror1.userData.rotor.rotation.y = (lampMirror1Step % 8) * (Math.PI / 4);
+        ctx.audio.playChime(1.5);
+        if (lampMirror1Step === 2) {
+          ctx.audio.playMirrorLock();
+          notify('✦ 左镜锁定了！再去右侧圣坛折射镜。', 3000);
+        } else {
+          notify(`左镜转动中（还差 ${(2 - lampMirror1Step + 8) % 8} 次对准）`, 2000);
+        }
+        checkLampMirrors();
+      }
+    },
+    {
+      id: 'prop_lamp_mirror_2',
+      label: '转动王宫右镜 · 聚光圣坛',
+      get pos() {
+        return altarMirror2.position.clone().setY(altarMirror2.position.y + 1.2);
+      },
+      radius: 4.2,
+      mesh: altarMirror2,
+      enabled: () => storyStage >= STAGE.COOP && !threeLampsRevealed,
+      onTrigger: () => {
+        interactAnimTimer = 0.4;
+        lampMirror2Step = (lampMirror2Step + 1) % 8;
+        altarMirror2.userData.rotor.rotation.y = (lampMirror2Step % 8) * (Math.PI / 4);
+        ctx.audio.playChime(1.5);
+        if (lampMirror2Step === 2) {
+          ctx.audio.playMirrorLock();
+          notify('✦ 右镜锁定！', 2400);
+        } else {
+          notify(`右镜转动中（还差 ${(2 - lampMirror2Step + 8) % 8} 次对准）`, 2000);
+        }
+        checkLampMirrors();
+      }
+    },
+    {
+      id: 'prop_lamp_mural_memory',
+      label: '✦ 凭壁画记忆，星夜直接辨认真灯',
+      pos: new THREE.Vector3(0, 3.4, -70.5),
+      radius: 3.6,
+      mesh: plazaDisc,
+      enabled: () => storyStage >= STAGE.COOP && !threeLampsRevealed && muralDiscovered,
+      onTrigger: () => {
+        interactAnimTimer = 0.5;
+        if (!nightPrepDone) {
+          notify('壁画记忆要与月光共鸣才看得清——先把日晷拨到星夜。', 3600);
+          return;
+        }
+        revealThreeLamps('mural');
+      }
+    },
+    {
+      id: 'prop_lamp_true',
+      label: '✦ 拾起真神灯（青蓝灵韵）',
+      pos: new THREE.Vector3(0, 3.5, -67),
+      radius: 4.4,
+      mesh: palaceAltLamps[1],
+      enabled: () => storyStage >= STAGE.COOP && threeLampsRevealed && !threeLampsSolved,
+      onTrigger: () => {
+        interactAnimTimer = 0.6;
+        if (magicianAsleep || coopPlan === 'tea') {
+          completeThreeLamps('wit');
+        } else if (!colossusDefeated) {
+          startColossusFight();
+        }
+      }
+    },
+    {
+      id: 'prop_lamp_fake_0',
+      label: '摸一下左侧的灯（崭新铜光）',
+      pos: new THREE.Vector3(-2.2, 3.5, -67),
+      radius: 2.6,
+      mesh: palaceAltLamps[0],
+      enabled: () => storyStage >= STAGE.COOP && threeLampsRevealed && !threeLampsSolved,
+      onTrigger: () => wrongLampBlast()
+    },
+    {
+      id: 'prop_lamp_fake_1',
+      label: '摸一下右侧的灯（崭新铜光）',
+      pos: new THREE.Vector3(2.2, 3.5, -67),
+      radius: 2.6,
+      mesh: palaceAltLamps[2],
+      enabled: () => storyStage >= STAGE.COOP && threeLampsRevealed && !threeLampsSolved,
+      onTrigger: () => wrongLampBlast()
+    },
+    /* ---------------- m12 破晓终章 ---------------- */
+    {
+      id: 'npc_princess_bench',
+      label: '坐在白玉长椅旁赏破晓云海 · 许下最后的心愿',
+      pos: new THREE.Vector3(0, 2.8, -73),
+      radius: 4.8,
+      mesh: princess,
+      enabled: () => storyStage >= STAGE.LAMP_WON,
       onTrigger: () => {
         interactAnimTimer = 0.6;
         sittingOnBench = true;
         flying = false;
+        if (dateFlightActive) endRoyalDate(false);
         syncPlayerEquipment();
         aladdin.position.set(-0.6, 2.85, -73.1);
         aladdin.rotation.y = Math.PI;
         alignBehindPlayerCamera(0.22);
-        skyAtmo.setMood('dawn');
+        skyAtmo.setWorldHour(5.6);
         ctx.audio.startAmbient('dawn');
         ctx.audio.playVoice('princess_greet');
-        storyStage = 6;
+        storyStage = Math.max(storyStage, STAGE.FINALE);
+        const adventureReady = adventureEndingUnlocked();
         const choices: WishCardOption[] = [
           {
             id: 'free_genie',
-            title: '✦ 许愿让灯神重获自由',
-            description: '金色枷锁化作漫天星辰散落破晓天空'
+            title: '释放灯神',
+            description: '灯神重获自由。',
+            done: finaleChoice === 'free_genie'
           },
           {
             id: 'bless_city',
-            title: '✦ 祈愿千夜城邦永远风调雨顺',
-            description: '让绿洲与集市永远洋溢温暖烟火与欢歌'
+            title: '祝福城邦',
+            description: '城邦迎来丰饶。',
+            done: finaleChoice === 'bless_city'
+          },
+          {
+            id: 'adventure',
+            title: adventureReady ? '一起远航' : '隐藏结局',
+            description: '与公主一同飞向沙漠尽头。',
+            unavailableReason: adventureReady ? undefined : '通关狮窟双线和王宫两条路线后解锁。',
+            done: finaleChoice === 'adventure'
           }
         ];
         ctx.ui.showFinaleModal(
           choices,
           (id) => {
-            finaleChoice = id as 'free_genie' | 'bless_city';
-            grantReward(200, 150);
-            ctx.audio.playSummon();
-            ctx.audio.playVoice(id === 'free_genie' ? 'genie_free' : 'princess_bless');
-            skyAtmo.spawnDust(0, 4.5, -80, 28, true);
-            saveNow();
-            ctx.ui.showSubtitle(
-              id === 'free_genie'
-                ? '“你终于自由了，朋友！”漫天星雨落入晨曦云海！'
-                : '千夜城邦的每一盏灯都在破晓中闪闪发光！',
-              4400
-            );
+            if (id === 'adventure' && !adventureReady) {
+              ctx.audio.playChime(1.0);
+              notify('还差一点点：狮窟双线全通 + 王宫至少 2 条不同路线（可在【星夜命运树】查看）。', 4400);
+              return;
+            }
+            chooseFinale(id);
           },
           () => {
             const link = document.createElement('a');
@@ -3208,50 +4740,47 @@ export async function createOpenWorld(
     caveChallengeActive = false;
     caveActiveWish = null;
     caveNeedWish = false;
+    if (dateFlightActive) endRoyalDate(true);
     aladdin.position.set(pin.x, (pin.y ?? getWorldGroundY(pin.x, pin.z)) + 0.15, pin.z);
     body.vx = body.vy = body.vz = 0;
     if (pinId === 'bazaar') {
       aladdin.rotation.y = Math.PI;
     } else if (pinId === 'cave') {
       hasRing = true;
-      storyStage = Math.max(storyStage, 1);
+      storyStage = Math.max(storyStage, STAGE.RING);
       aladdin.rotation.y = Math.PI * 0.5;
     } else if (pinId === 'terrace') {
       hasRing = true;
-      hasLamp = true;
-      lampShrineModel.visible = true;
-      storyStage = Math.max(storyStage, 2);
+      if (!hasLamp && storyStage >= STAGE.LAMP) hasLamp = true;
+      storyStage = Math.max(storyStage, STAGE.ROAD_CLEAR);
+      lampShrineModel.visible = hasLamp;
       if (genieActivated) {
         genie.position.set(-49, 3.8, -15);
         genie.rotation.y = Math.PI * 0.3;
       }
       aladdin.rotation.y = -Math.PI * 0.5;
     } else if (pinId === 'palace') {
-      hasRing = true;
-      hasLamp = true;
-      hasCape = true;
-      hasCarpet = true;
-      genieActivated = true;
-      genie.visible = true;
-      genie.position.set(-49, 3.8, -15);
-      storyStage = Math.max(storyStage, 3);
-      if (!magicianAsleep && storyStage < 5) {
-        magician.position.set(0, 2.8, -61);
-        magician.rotation.y = 0;
-      }
       aladdin.rotation.y = Math.PI;
+    } else if (pinId === 'harbor') {
+      aladdin.rotation.y = 0;
+    } else if (pinId === 'canyon') {
+      aladdin.rotation.y = -Math.PI * 0.6;
+    } else if (pinId === 'ruins') {
+      aladdin.rotation.y = Math.PI;
+    } else if (pinId === 'sky') {
+      flying = hasCarpet;
+      carpetCruiseY = pin.y ?? 30;
+      aladdin.position.y = (pin.y ?? 30) + 0.6;
+      aladdin.rotation.y = 0;
     }
     alignBehindPlayerCamera();
     syncPlayerEquipment();
     updateUI(0);
-    if (pinId === 'palace' && !magicianAsleep && storyStage <= 4) {
+    if (pinId === 'palace' && storyStage >= STAGE.DAYNIGHT && !palaceGateBreached) {
       palaceChoiceHintShown = true;
-      ctx.ui.showSubtitle(
-        '✦ 已抵白玉王宫！可选【智取】（安眠草 / 飞毯高窗 / 圣坛辨真灯）或【正面突破】（直击魔导师暗影）！',
-        4600
-      );
+      notify('✦ 已抵白玉王宫！请选择四路破局之一：秘法碎柱 / 星夜高窗 / 腰牌正门 / 遗迹密道。', 5000);
     } else {
-      ctx.ui.showSubtitle(`✦ 已快速传送至【${pin.label}】`, 2200);
+      notify(`✦ 已快速传送至【${pin.label}】`, 2200);
     }
   }
 
@@ -3263,26 +4792,25 @@ export async function createOpenWorld(
     caveNeedWish = false;
     if (id === 'ch1') {
       flying = false;
-      skyAtmo.setMood('dusk');
+      skyAtmo.setWorldHour(17.5);
       ctx.audio.startAmbient('warm');
       jumpToLandmark('bazaar');
     } else if (id === 'ch2') {
       enterCaveTrial();
     } else if (id === 'ch3a') {
       flying = false;
-      skyAtmo.setMood('night');
+      skyAtmo.setWorldHour(21.5);
       ctx.audio.startAmbient('mystic');
       jumpToLandmark('terrace');
     } else if (id === 'ch3b') {
       hasRing = true;
       hasLamp = true;
-      hasCape = true;
-      hasCarpet = true;
+      if (storyStage < STAGE.LAMP) storyStage = STAGE.LAMP;
       genieActivated = true;
       genie.visible = true;
-      flying = true;
-      storyStage = Math.max(storyStage, 3);
-      skyAtmo.setMood('night');
+      flying = hasCarpet;
+      if (!hasCarpet && storyStage < STAGE.TERRACE) showGenieWishDialog();
+      skyAtmo.setWorldHour(21.5);
       ctx.audio.startAmbient('flight');
       aladdin.position.set(-18, 12, -10);
       aladdin.rotation.y = Math.PI * 0.5;
@@ -3290,30 +4818,255 @@ export async function createOpenWorld(
       alignBehindPlayerCamera();
       syncPlayerEquipment();
       updateUI(0);
-      ctx.ui.showSubtitle('✦ 魔毯已凌空！穿过闪烁的青蓝云霄光环吧！', 3200);
-    } else if (id === 'ch4') {
+      notify('✦ 魔毯已凌空！穿过闪烁的青蓝云霄光环吧！', 3200);
+    } else if (id === 'ch3c_date') {
+      // Royal date: place player on the south balcony with the princess
+      if (!hasCarpet) {
+        hasCarpet = true;
+        hasCape = true;
+        wishDoneCarpet = true;
+        wishDoneCape = true;
+        ctx.state.hasRoyalOutfit = true;
+      }
+      storyStage = Math.max(storyStage, STAGE.TERRACE);
+      genieActivated = true;
       flying = false;
-      skyAtmo.setMood('night');
+      skyAtmo.setWorldHour(21.5);
+      ctx.audio.startAmbient('mystic');
+      aladdin.position.set(12, 6.5, -52);
+      aladdin.rotation.y = Math.PI;
+      placePrincessForStage();
+      body.vx = body.vy = body.vz = 0;
+      alignBehindPlayerCamera(0.22);
+      syncPlayerEquipment();
+      updateUI(0);
+      notify('✦ 南阳台：公主正等在这里。靠近邀请她同乘魔毯，开始 5 环星夜夜游。', 4200);
+    } else if (id === 'ch3d_heist') {
+      if (!hasCarpet) {
+        hasCarpet = true;
+        hasCape = true;
+        wishDoneCarpet = true;
+        wishDoneCape = true;
+        ctx.state.hasRoyalOutfit = true;
+      }
+      storyStage = Math.max(storyStage, STAGE.DATE);
+      royalDateDone = royalDateDone || storyStage >= STAGE.DATE;
+      genieActivated = true;
+      flying = false;
+      jumpToLandmark('bazaar');
+      triggerLampHeist();
+    } else if (id === 'ch4a_ruins') {
+      if (!hasCarpet || !hasCape) {
+        hasCarpet = true;
+        hasCape = true;
+        wishDoneCarpet = true;
+        wishDoneCape = true;
+        ctx.state.hasRoyalOutfit = true;
+      }
+      genieActivated = true;
+      genie.visible = true;
+      heistTriggered = true;
+      heistSolved = true;
+      storyStage = Math.max(storyStage, STAGE.HEIST);
+      flying = false;
+      jumpToLandmark('ruins');
+      syncStoryVisuals();
+      openSundialPanel();
+    } else if (id === 'ch4') {
+      if (!hasCarpet || !hasCape) {
+        hasCarpet = true;
+        hasCape = true;
+        wishDoneCarpet = true;
+        wishDoneCape = true;
+        ctx.state.hasRoyalOutfit = true;
+      }
+      genieActivated = true;
+      genie.visible = true;
+      heistTriggered = true;
+      heistSolved = true;
+      storyStage = Math.max(storyStage, STAGE.DAYNIGHT);
+      flying = false;
+      skyAtmo.setWorldHour(21.5);
       ctx.audio.startAmbient('mystic');
       jumpToLandmark('palace');
+      syncStoryVisuals();
     } else if (id === 'ch5') {
+      if (!hasCarpet || !hasCape) {
+        hasCarpet = true;
+        hasCape = true;
+        wishDoneCarpet = true;
+        wishDoneCape = true;
+        ctx.state.hasRoyalOutfit = true;
+      }
       flying = false;
       hasRing = true;
       hasLamp = true;
-      hasCape = true;
-      hasCarpet = true;
       genieActivated = true;
       genie.visible = true;
       magicianAsleep = true;
-      storyStage = Math.max(storyStage, 5);
-      skyAtmo.setMood('dawn');
+      threeLampsSolved = true;
+      princessRescued = true;
+      princessCoopDone = true;
+      cageGroup.visible = false;
+      palaceAltLamps.forEach((lamp) => {
+        lamp.visible = false;
+      });
+      palaceTrueLampAura.intensity = 0;
+      storyStage = Math.max(storyStage, STAGE.LAMP_WON);
+      skyAtmo.setWorldHour(5.6);
       ctx.audio.startAmbient('dawn');
-      aladdin.position.set(0, 2.9, -65);
+      aladdin.position.set(0, 3.0, -71);
       aladdin.rotation.y = Math.PI;
+      placePrincessForStage();
       alignBehindPlayerCamera(0.24);
+      syncStoryVisuals();
       syncPlayerEquipment();
       updateUI(0);
     }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Chapter-scoped micro helpers referenced by the interaction table
+   * ------------------------------------------------------------------ */
+
+  /** Keep the 5 golden royal-date rings in sync with the dual-carpet flight. */
+  function updateRoyalDateFlight(elapsed: number): void {
+    if (!dateFlightActive) return;
+    for (let i = 0; i < dateRings.length; i++) {
+      const ring = dateRings[i];
+      ring.mesh.rotation.z = elapsed * 0.8;
+      if (dateRingsCleared[i]) {
+        (ring.mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.15;
+        continue;
+      }
+      if (aladdin.position.distanceTo(ring.pos) < 4.6) {
+        dateRingsCleared[i] = true;
+        ctx.audio.playChime(3.2 + i * 0.25);
+        skyAtmo.spawnDust(ring.pos.x, ring.pos.y, ring.pos.z, 20, true);
+        const lines = [
+          '公主：“这就是你每天飞过的地方吗？香料、水光和灯火，全都在脚下……”',
+          '公主：“听说新月商港的灯塔每一夜都替水手许愿——我们在它上面绕一圈吧！”',
+          '公主：“绿洲的水面把星星揉碎了，像撒了一地的金币。”',
+          '公主：“回到王宫之前，再让我多看一眼这座城邦。”',
+          '公主：“谢谢你带我飞出那扇阳台。”'
+        ];
+        ctx.audio.playVoice(`princess_sky_${Math.min(3, Math.floor(i / 2) + 1)}`, lines[i]);
+        notify(lines[i], 4600);
+        if (dateRingsCleared.every(Boolean)) completeRoyalDate();
+      }
+    }
+  }
+
+  /** m7 heist trigger: returning to the bazaar after the royal date. */
+  function checkHeistTrigger(): void {
+    if (heistTriggered || storyStage < STAGE.DATE) return;
+    if (!royalDateDone) return;
+    if (aladdin.position.z > -20 && Math.hypot(aladdin.position.x, aladdin.position.z) < 70) {
+      triggerLampHeist();
+    }
+  }
+
+  /** Region streaming: load the four expansion zones as the player approaches. */
+  function updateRegionStreaming(): void {
+    const always = (window as unknown as { __aladdinAlwaysStream?: boolean }).__aladdinAlwaysStream;
+    if (always) {
+      for (const id of Object.keys(EXPANSION_ZONE_CENTERS) as ExpansionRegionId[]) ensureRegionLoaded(id);
+      return;
+    }
+    for (const id of Object.keys(EXPANSION_ZONE_CENTERS) as ExpansionRegionId[]) {
+      if (loadedRegions.has(id)) continue;
+      const c = EXPANSION_ZONE_CENTERS[id];
+      // Sky islands stream only once the player has actually taken off; the
+      // ground zones stream within their activation radius.
+      const near = id === 'sky'
+        ? aladdin.position.y > 14 || Math.hypot(aladdin.position.x - c.x, aladdin.position.z - c.z) < c.r
+        : Math.hypot(aladdin.position.x - c.x, aladdin.position.z - c.z) < c.r;
+      if (near) ensureRegionLoaded(id);
+    }
+  }
+
+  const EXPANSION_ZONE_CENTERS: Record<ExpansionRegionId, { x: number; z: number; r: number }> = {
+    harbor: { x: 0, z: 104, r: 165 },
+    canyon: { x: -100, z: 82, r: 165 },
+    ruins: { x: -105, z: -82, r: 165 },
+    sky: { x: -20, z: 34, r: 120 }
+  };
+
+  // Boot pass: stream the zones that surround the spawn / starting landmark so
+  // the first frame already has its shells registered (loading is async).
+  window.setTimeout(() => {
+    ensureRegionLoaded('harbor');
+    ensureRegionLoaded('canyon');
+    ensureRegionLoaded('ruins');
+  }, 1200);
+
+  /** Sky loading path: islands only stream once the player actually takes off. */
+  function updateSkyVisitFlag(): void {
+    if (loadedRegions.has('sky') && !skyVisited && aladdin.position.y > 20) {
+      skyVisited = true;
+      unlockPostcard('p4_sky_date');
+    }
+  }
+  let skyVisited = false;
+
+  /** Sky race rings (支线 s10). */
+  function updateSkyRace(): void {
+    for (const item of skyRaceItems) {
+      if (item.cleared) continue;
+      item.mesh.rotation.z += 0.012;
+      if (aladdin.position.distanceTo(item.pos) < 4.4) {
+        item.cleared = true;
+        skyRaceCleared += 1;
+        (item.mesh.material as THREE.MeshStandardMaterial).color.setHex(0xffd75e);
+        (item.mesh.material as THREE.MeshStandardMaterial).emissive.setHex(0xffa42b);
+        ctx.audio.playChime(3.2 + skyRaceCleared * 0.3);
+        skyAtmo.spawnDust(item.pos.x, item.pos.y, item.pos.z, 16, true);
+        grantReward(35, 30);
+        notify(`✦ 云海金环 (${skyRaceCleared}/${skyRaceItems.length})！+35金币 +30经验`, 2800);
+        saveNow(true);
+      }
+    }
+  }
+
+  /** Finale 3D coda animation ticks. */
+  function updateFinaleAnimation(dt: number): void {
+    if (!finaleAnim) return;
+    finaleAnim.t += dt;
+    const t = finaleAnim.t;
+    if (finaleAnim.kind === 'free_genie') {
+      genie.visible = true;
+      finaleAnim.burst += dt;
+      if (finaleAnim.burst > 0.14) {
+        finaleAnim.burst = 0;
+        skyAtmo.spawnDust(-49 + (Math.random() - 0.5) * 3, 5 + Math.random() * 3, -15 + (Math.random() - 0.5) * 3, 3, true);
+      }
+      genie.position.y = 3.8 + Math.min(9, t * 1.6);
+      genie.rotation.y += dt * 0.5;
+      if (t > 8) genie.visible = false;
+    } else if (finaleAnim.kind === 'bless_city') {
+      if (Math.random() < dt * 5) {
+        skyAtmo.spawnDust((Math.random() - 0.5) * 40, 6 + Math.random() * 8, -60 - Math.random() * 20, 4, true);
+      }
+    } else if (finaleAnim.kind === 'adventure') {
+      if (princessTravelModel) {
+        princessTravelModel.position.y = 2.95 + Math.min(14, t * 1.4);
+        princessTravelModel.position.x = -2.2 - t * 0.6;
+        princessTravelModel.rotation.y = Math.PI;
+      }
+    }
+  }
+
+  /** QA helper: clear transient combatants so story stepping is deterministic. */
+  function dropAllEnemiesForDebug(): void {
+    combat.clearBanditLeader();
+    combat.clearColossusBoss();
+    bossSummoned = false;
+    // Regular wanderers respawn naturally; only scripted bosses need clearing.
+  }
+
+  /** 拨动星辰时钟（面板 / 快捷键 / 对外接口共用）。 */
+  function setDayNightExternal(phase: 'day' | 'night'): void {
+    applyDayNight(phase);
   }
 
   combat = new CombatSystem(scene, aladdin, body, {
@@ -3336,27 +5089,30 @@ export async function createOpenWorld(
     onEnemyDefeated: (arch: EnemyArchetype) => {
       if (arch === 'bandit') {
         banditsDefeated += 1;
-        ctx.ui.showSubtitle(`✦ 击败沙盗！(${Math.min(3, banditsDefeated)}/3 · +25金币 +22 EXP)`, 2400);
+        notify(`✦ 击败沙盗！(${Math.min(3, banditsDefeated)}/3 · +25金币 +22 EXP)`, 2400);
       } else if (arch === 'sentinel') {
         sentinelsDefeated += 1;
-        ctx.ui.showSubtitle(`✦ 击破黑曜石守卫！(${Math.min(2, sentinelsDefeated)}/2 · +40金币 +35 EXP)`, 2400);
+        notify(`✦ 击破黑曜石守卫！(${Math.min(2, sentinelsDefeated)}/2 · +40金币 +35 EXP)`, 2400);
       } else if (arch === 'shadow_boss') {
         shadowBossDefeated = true;
-        magicianAsleep = true;
-        storyStage = Math.max(storyStage, 5);
-        hasLamp = true;
-        skyAtmo.setMood('dawn');
-        syncPlayerEquipment();
-        updateUI(lastElapsed);
-        ctx.ui.showSubtitle('✦ 正面击败魔导师暗影！破晓晨曦照亮白玉王宫，神灯重回掌心！', 4600);
+        ctx.audio.playSummon();
+        notify('✦ 正面击败魔导师暗影分身！+180 金币。', 3400);
+      } else if (arch === 'bandit_leader') {
+        if (!banditRoadCleared) {
+          clearBanditRoad('combat');
+          combat.clearBanditLeader();
+        }
+      } else if (arch === 'colossus_boss') {
+        onColossusDefeated();
       }
       saveNow();
       updateUI(lastElapsed);
     }
   });
-  combat.setShadowBossEnabledCheck(() => storyStage >= 3 && !magicianAsleep);
+  combat.setShadowBossEnabledCheck(() => storyStage >= STAGE.LAMP && !magicianAsleep && !colossusDefeated);
   combat.setFirstBanditDone(banditsDefeated > 0);
   combat.spawnInitialEnemies();
+  if (!banditRoadCleared && storyStage >= STAGE.ROAD_CLEAR) clearBanditRoad(roadClearedVia ?? 'combat');
 
   (window as unknown as { __aladdinDebug?: unknown }).__aladdinDebug = {
     getPlayerPos: () => ({ x: aladdin.position.x, y: aladdin.position.y, z: aladdin.position.z }),
@@ -3375,6 +5131,12 @@ export async function createOpenWorld(
     },
     getEnemies: () => combat.getEnemySnapshots(),
     getCombatState: () => combat.getCombatDebugState(),
+    getNpcAnimationCoverage: () => [bardNpc, merchantNpc, weaverNpc, ferrymanNpc, astronomerNpc, sailorNpc,
+      guard1, guard2, magician, princess, genie, ...citizenClones].map((npc) => ({
+        motion: Boolean(npc.userData.npcMotion),
+        skinned: Boolean(npc.userData.rig),
+        animatedArms: Array.from(['L_Upperarm', 'R_Upperarm'], (name) => npc.userData.rig?.bones[name]?.quaternion.toArray() ?? [])
+      })),
     getNpcPositions: () => ({
       merchant: { x: merchantNpc.position.x, y: merchantNpc.position.y, z: merchantNpc.position.z },
       weaver: { x: weaverNpc.position.x, y: weaverNpc.position.y, z: weaverNpc.position.z },
@@ -3391,6 +5153,63 @@ export async function createOpenWorld(
     teleport: (x: number, y: number, z: number) => {
       aladdin.position.set(x, y, z);
       body.vx = body.vy = body.vz = body.speed = 0;
+      // Snap the carpet cruise height too, otherwise a teleport above ground
+      // makes the player appear to "fall through" floating islands.
+      carpetCruiseY = Math.max(y, 4);
+      body.grounded = false;
+      body.vy = 0;
+    },
+    // --- QA hooks for the m11 two-phase boss (verification only) ---
+    forceThreeLampsReveal: () => revealThreeLamps('mirror'),
+    forceStartColossus: () => startColossusFight(),
+    damageColossusShieldForTest: (amount: number) => combat.damageColossusShield(amount),
+    /** QA: stand right in front of the boss and swing (mirrors real melee reach). */
+    hitColossusInMeleeForTest: () => {
+      const e = combat.getEnemySnapshots().find((x) => x.archetype === 'colossus_boss' && !x.dead);
+      if (!e) return { gone: true };
+      aladdin.position.set(e.x + Math.sin(Math.PI) * 1.4, aladdin.position.y, e.z + Math.cos(Math.PI) * 1.4);
+      aladdin.rotation.y = Math.atan2(e.x - aladdin.position.x, e.z - aladdin.position.z);
+      body.vx = body.vz = 0;
+      const attacked = combat.triggerAttack();
+      return { attacked, hp: e.hp, mode: combat.mode, dist: Math.hypot(e.x - aladdin.position.x, e.z - aladdin.position.z) };
+    },
+    damageColossusForTest: () => {
+      const before = combat.getEnemySnapshots().find((e) => e.archetype === 'colossus_boss' && !e.dead);
+      const attacked = combat.triggerAttack();
+      const after = combat.getEnemySnapshots().find((e) => e.archetype === 'colossus_boss' && !e.dead);
+      return {
+        attacked,
+        mode: combat.mode,
+        hpBefore: before ? before.hp : null,
+        hpAfter: after ? after.hp : null,
+        dead: Boolean(before && !after)
+      };
+    },
+    getColossusEnemySnapshot: () => {
+      const e = combat.getEnemySnapshots().find((x) => x.archetype === 'colossus_boss');
+      if (!e) return null;
+      const tele = combat.getCombatDebugState() as unknown as Record<string, number>;
+      return { hp: e.hp, dead: e.dead, x: e.x, z: e.z, phase: tele.colossusPhase, shield: tele.colossusShieldHp, player: { x: aladdin.position.x, y: aladdin.position.y, z: aladdin.position.z } };
+    },
+    getColossusTestState: () => ({
+      phase: combat.getColossusPhase(),
+      boss: combat.getClosestActiveBoss()
+    }),
+    interactById: (id: string) => {
+      const t = interactTargets.find((x) => x.id === id);
+      if (!t) return 'missing';
+      if (!t.enabled()) return 'disabled';
+      t.onTrigger();
+      return 'triggered';
+    },
+    teleportToSkyIsle: (idx = 1) => {
+      const isle = SKY_ISLES[Math.max(0, Math.min(SKY_ISLES.length - 1, idx))];
+      aladdin.position.set(isle.x, isle.y + 1.2, isle.z);
+      carpetCruiseY = isle.y + 1.2;
+      flying = hasCarpet;
+      body.vx = body.vy = body.vz = 0;
+      alignBehindPlayerCamera(0.2);
+      syncPlayerEquipment();
     },
     triggerCaveLamp: () => {
       const target = interactTargets.find((t) => t.id === 'prop_cave_lamp');
@@ -3402,7 +5221,110 @@ export async function createOpenWorld(
       syncCaveVisuals();
     },
     completeCaveExit: (route: 'wind' | 'light') => completeCaveEscape(route),
-    getCollidersCount: () => ({ boxes: colliders.length, circles: circles.length })
+    getCollidersCount: () => ({ boxes: colliders.length, circles: circles.length }),
+    openSundialPanelForTest: () => openSundialPanel(),
+    openFateTreeForTest: () => openFateTree(),
+    openPostcardGalleryForTest: () => openPostcardGallery(),
+    getStoryDebug: () => ({
+      storyStage,
+      banditRoadCleared,
+      royalDateDone,
+      heistTriggered,
+      heistClues: [...heistClues],
+      dayPrepDone,
+      nightPrepDone,
+      palaceRoutes: [...palaceRoutes],
+      princessRescued,
+      princessCoopDone,
+      threeLampsRevealed,
+      threeLampsSolved,
+      colossusDefeated,
+      finaleChoice,
+      unlockedPostcards: [...unlockedPostcards],
+      regionsLoaded: [...loadedRegions],
+      heightBake: heightField.getCoverage(),
+      missingAssets: getMissingAssets()
+    }),
+    teleportToStoryStep: (step: number) => {
+      const target = Math.max(0, Math.min(12, Math.round(step)));
+      storyStage = Math.max(storyStage, target);
+      dropAllEnemiesForDebug();
+      if (target >= STAGE.ROAD_CLEAR) banditRoadCleared = true;
+      if (target >= STAGE.LAMP) hasLamp = true;
+      if (target >= STAGE.ESCAPED) {
+        caveWindDone = caveWindDone || true;
+        genieActivated = true;
+      }
+      if (target >= STAGE.TERRACE) {
+        hasCarpet = true;
+        hasCape = true;
+        wishDoneCarpet = true;
+        wishDoneCape = true;
+        genie.visible = true;
+        ctx.state.hasRoyalOutfit = true;
+        magician.position.set(0, 2.8, -61);
+      }
+      if (target >= STAGE.DATE) royalDateDone = true;
+      if (target >= STAGE.HEIST) {
+        heistTriggered = true;
+        heistSolved = true;
+        heistClues.add('cart');
+        heistClues.add('merchant');
+      }
+      if (target >= STAGE.DAYNIGHT) {
+        dayPrepDone = true;
+        nightPrepDone = true;
+        hasRoyalBadge = true;
+        ruinsSecretOpen = true;
+      }
+      if (target >= STAGE.BREACH) {
+        hasLamp = false;
+        palaceRoutes.add('tunnel');
+        palaceGateBreached = true;
+        princessRescued = true;
+        cageGroup.visible = false;
+      }
+      if (target >= STAGE.COOP) {
+        princessCoopDone = true;
+        magicianAsleep = true;
+      }
+      if (target >= STAGE.LAMP_WON) {
+        hasLamp = true;
+        threeLampsSolved = true;
+        palaceAltLamps.forEach((l) => {
+          l.visible = false;
+        });
+        palaceTrueLampAura.intensity = 0;
+      }
+      placePrincessForStage();
+      syncStoryVisuals();
+      syncPlayerEquipment();
+      updateUI(0);
+      saveNow(true);
+      return storyStage;
+    },
+    getGroundY: getWorldGroundY,
+    groundSamplingReport: () => {
+      // Count how many 1m cells resolve to a non-analytic surface; proves the
+      // baked grid actually overlays the art geometry once it exists.
+      let exact = 0;
+      let total = 0;
+      for (let x = -WORLD_BOUND; x <= WORLD_BOUND; x += 6) {
+        for (let z = -WORLD_BOUND; z <= WORLD_BOUND; z += 6) {
+          total += 1;
+          const baked = getWorldGroundY(x, z);
+          if (Number.isFinite(baked)) exact += 1;
+        }
+      }
+      return { resolved: exact, total, coverage: heightField.getCoverage() };
+    },
+    bakeHeightField: async () => {
+      heightField.clear();
+      heightField.addGroundRoot(fallbackTerrain);
+      for (const child of [...regionGroups.values()]) heightField.addGroundRoot(child);
+      await heightField.bakeAsync();
+      return heightField.getCoverage();
+    }
   };
 
   onProgress?.(92, '正在同步光影与任务指引');
@@ -3431,8 +5353,10 @@ export async function createOpenWorld(
     const dSq = dx * dx + dz * dz;
     if (dSq < 28 * 28) {
       animateCharacter(group, opts);
+      updateNpcAccessory(group);
     } else if (dSq < 58 * 58 && (npcAnimFrame + slot) % 3 === 0) {
       animateCharacter(group, { ...opts, dt: (opts.dt ?? 0.016) * 3 });
+      updateNpcAccessory(group);
     }
   }
   (window as unknown as { __aladdinTelemetry?: () => unknown }).__aladdinTelemetry = () => {
@@ -3446,6 +5370,8 @@ export async function createOpenWorld(
       camAspect: camera.aspect,
       camPos: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
       playerYaw: aladdin.rotation.y,
+      motion: heroMotion?.activeState,
+      motionSpeed: body.speed,
       x: aladdin.position.x,
       y: aladdin.position.y,
       z: aladdin.position.z,
@@ -3464,6 +5390,8 @@ export async function createOpenWorld(
       caveRewardClaimed,
       pendingCavePostcardRoute,
       modalLocked: Boolean(ctx.ui.isCaveModalOpen?.()),
+      inputLocked: ctx.input.isWorldInputLocked(),
+      animFrame: npcAnimFrame,
       storyStage,
       trackedQuestId,
       hasHerb,
@@ -3492,6 +5420,12 @@ export async function createOpenWorld(
     scene,
     camera,
     getPins: () => WORLD_PINS,
+    openSundialPanel,
+    setDayNight: setDayNightExternal,
+    openFateTree,
+    openPostcardGallery,
+    replayCheckpoint,
+    getStoryStage: () => storyStage,
     getQuests: () => {
       refreshAutoTrackedMainQuest();
       return { quests: buildQuests(), trackedId: trackedQuestId };
@@ -3503,6 +5437,7 @@ export async function createOpenWorld(
     },
     saveNow: () => saveNow(false),
     resetProgress: () => {
+      if (comparisonMode) return;
       clearSaveData();
       ctx.ui.showSubtitle('已清除本地存档，可重新体验完整主线', 2400);
     },
@@ -3537,6 +5472,7 @@ export async function createOpenWorld(
       }
       syncPlayerEquipment();
       saveNow();
+      updateUI(lastElapsed);
     },
     triggerAttack: () => {
       if (sittingOnBench || rubModeActive || flying || ctx.input.isWorldInputLocked() || ctx.ui.isCaveModalOpen?.()) return;
@@ -3704,14 +5640,14 @@ export async function createOpenWorld(
           aladdin.position.z = THREE.MathUtils.clamp(aladdin.position.z + body.vz * dt, -WORLD_BOUND, WORLD_BOUND);
           resolveHorizontalCollisions(aladdin.position, 0.85, physicsWorld, false);
           const minY = getWorldGroundY(aladdin.position.x, aladdin.position.z) + 0.65;
-          carpetCruiseY = THREE.MathUtils.clamp(carpetCruiseY, minY, 34);
+          carpetCruiseY = THREE.MathUtils.clamp(carpetCruiseY, minY, 52);
           aladdin.position.y += (carpetCruiseY + Math.sin(elapsed * 2.5) * 0.14 - aladdin.position.y) * Math.min(1, dt * 10);
           horizSpeed = Math.hypot(body.vx, body.vz);
           animateMagicCarpet(playerCarpet, elapsed, 1 + horizSpeed * 0.08);
         } else {
           horizSpeed = stepCharacterPhysics(aladdin, body, ctx.input, physicsWorld, dt, {
-            walkSpeed: 2.4,
-            jogSpeed: 5.4,
+            walkSpeed: heroMotion ? 1.25 : 2.4,
+            jogSpeed: heroMotion ? 2.85 : 5.4,
             sprintSpeed: 8.8
           });
         }
@@ -3824,8 +5760,9 @@ export async function createOpenWorld(
       if (swMode !== null) {
         combat.cycleMode(swMode === 'next' ? undefined : swMode);
       }
-      if (!modalLocked && ctx.input.consumeAttack() && !sittingOnBench && !rubModeActive && !flying) {
-        combat.triggerAttack();
+      const requestedAttack = ctx.input.consumeAttack();
+      if (requestedAttack && !modalLocked && !sittingOnBench && !rubModeActive && !flying) {
+        combat.triggerAttack(requestedAttack);
       }
       if (Math.hypot(aladdin.position.x, aladdin.position.z) < 5.5 && combat.playerHp < combat.playerMaxHp) {
         combat.healFull();
@@ -3835,13 +5772,14 @@ export async function createOpenWorld(
       // Determine Aladdin's Zelda-style Multi-Phase Locomotion & Combat State
       if (interactAnimTimer > 0) interactAnimTimer -= dt;
       const combatAnim = combat.getActiveAnimOverride();
+      const stopping = ctx.input.getDesiredSpeedMode().mode === 'idle';
       let aladdinState: AnimState = 'idle';
       if (sittingOnBench || flying) aladdinState = 'sit';
       else if (combatAnim) aladdinState = combatAnim.state;
       else if (interactAnimTimer > 0) aladdinState = 'interact';
       else if (!body.grounded) aladdinState = body.vy > 1.4 ? 'jump' : 'fall';
       else if (body.pivotTimer > 0) aladdinState = 'pivot';
-      else if (body.stopTimer > 0 && horizSpeed < 3.6) aladdinState = 'stop';
+      else if (body.stopTimer > 0 && horizSpeed < 3.6 && (!heroMotion || stopping)) aladdinState = 'stop';
       else if (horizSpeed > 6.8) aladdinState = 'run';
       else if (horizSpeed > 3.6) aladdinState = 'jog';
       else if (horizSpeed > 0.16) aladdinState = 'walk';
@@ -3849,6 +5787,7 @@ export async function createOpenWorld(
       animateCharacter(aladdin, {
         state: aladdinState,
         speed: horizSpeed,
+        stopping,
         vy: body.vy,
         turnRate: body.turnRate,
         turnInputDelta: body.turnInputDelta,
@@ -3857,6 +5796,7 @@ export async function createOpenWorld(
         landTimer: body.landTimer,
         landImpact: body.landImpact,
         attackProgress: combatAnim?.progress,
+        attackKind: combatAnim?.attack,
         elapsed,
         dt,
         flying,
@@ -3920,6 +5860,10 @@ export async function createOpenWorld(
       animateLivingNpc(weaverNpc, -Math.PI * 0.65, 2, 3.7);
       animateLivingNpc(ferrymanNpc, -Math.PI * 0.6, 0, 0.6);
       animateLivingNpc(astronomerNpc, Math.PI * 0.35, 1, 1.9);
+      animateLivingNpc(sailorNpc, 0, 2, 2.2);
+      if (princessTravelModel?.visible) {
+        animateNpcWithLod(princessTravelModel, { state: 'sit', elapsed, dt }, 2);
+      }
       if (rooftopCarpet.visible) animateMagicCarpet(rooftopCarpet, elapsed, 0.7);
       if (lampCaveModel.visible) lampCaveModel.rotation.y = elapsed * 0.7;
 
@@ -3968,7 +5912,8 @@ export async function createOpenWorld(
       for (const s of shards) {
         if (s.collected) continue;
         s.mesh.rotation.y = elapsed * 2.4;
-        s.mesh.position.y = getWorldGroundY(s.x, s.z) + s.yOffset + Math.sin(elapsed * 3.1 + s.x) * 0.22;
+        s.mesh.position.y =
+          (s.absoluteY ? s.yOffset : getWorldGroundY(s.x, s.z) + s.yOffset) + Math.sin(elapsed * 3.1 + s.x) * 0.22;
         if (aladdin.position.distanceTo(s.mesh.position) < 2.2) {
           s.collected = true;
           s.mesh.visible = false;
@@ -4053,6 +5998,41 @@ export async function createOpenWorld(
         }
       }
 
+      /* ---------------- 12-STEP STORY RUNTIME ---------------- */
+      storyZoneTimer += dt;
+      if (storyZoneTimer >= 0.25) {
+        storyZoneTimer = 0;
+        updateRegionStreaming();
+        // Retry the height bake once the streamed region meshes are in place.
+        if (heightField.getCoverage().cells < 1000 && !regionBakeQueued && regionGroups.size > 0) {
+          regionBakeQueued = true;
+          window.setTimeout(() => {
+            regionBakeQueued = false;
+            scheduleHeightBake();
+          }, 1500);
+        }
+        updateSkyVisitFlag();
+        checkHeistTrigger();
+        if (gongDistractionTimer > 0) gongDistractionTimer = 0;
+      }
+      updateRoyalDateFlight(elapsed);
+      updateSkyRace();
+      updateFinaleAnimation(dt);
+
+      // Heist atmosphere: pulsing purple storm column + slow smoke drift
+      if (heistStorm.visible) {
+        stormMat.opacity = 0.18 + Math.sin(elapsed * 2.1) * 0.1;
+        heistStorm.rotation.y = elapsed * 0.25;
+        for (let i = 0; i < trailPuffs.length; i++) {
+          const puff = trailPuffs[i];
+          if (!puff.visible) continue;
+          puff.position.y = getWorldGroundY(puff.position.x, puff.position.z) + 0.12 + Math.sin(elapsed * 2 + i * 0.6) * 0.06;
+        }
+        if (gongDistractionTimer > 0) gongDistractionTimer -= dt;
+      }
+
+      // Cantina/taberna rotations for the story props that must feel alive
+      cartCrystal.rotation.y = elapsed * 1.8;
       // Calm, rate-limited behind-the-back chase camera (zero spin on lateral/back/idle joystick)
       const moveVec = ctx.input.getMoveVector();
       const moveMag = Math.hypot(moveVec.x, moveVec.z);
