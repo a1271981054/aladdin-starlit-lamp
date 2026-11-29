@@ -1,6 +1,8 @@
 import { questArtwork, type QuestArtwork } from './questArtwork';
 import type { QuestInfo } from './types';
 
+const SLIDE_INTERVAL_MS = 4800;
+
 export class QuestBoard {
   private quests: QuestInfo[] = [];
   private category: QuestInfo['category'] = 'main';
@@ -10,26 +12,31 @@ export class QuestBoard {
   private slide = 0;
   private touchStart?: { x: number; y: number };
   private restoreFocus?: HTMLElement;
+  private slideTimer?: number;
+  private playbackOverride?: boolean;
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  private readonly browser: HTMLElement;
   private readonly list: HTMLElement;
   private readonly detail: HTMLElement;
-  private readonly back: HTMLButtonElement;
+  private readonly listToggle: HTMLButtonElement;
   private readonly track: HTMLButtonElement;
   private readonly art: HTMLImageElement;
   private readonly count: HTMLElement;
-  private readonly prev: HTMLButtonElement;
   private readonly next: HTMLButtonElement;
+  private readonly play: HTMLButtonElement;
   private readonly tabs: HTMLButtonElement[];
   private readonly selectionByCategory: Partial<Record<QuestInfo['category'], string>> = {};
 
   constructor(private readonly root: HTMLElement, onTrack: (id: string) => void) {
+    this.browser = this.element('qb-browser');
     this.list = this.element('qb-list');
     this.detail = this.element('qb-detail');
-    this.back = this.element('qb-back');
+    this.listToggle = this.element('qb-toggle-list');
     this.track = this.element('qb-track');
     this.art = this.element('qb-art');
     this.count = this.element('qb-image-count');
-    this.prev = this.element('qb-prev');
     this.next = this.element('qb-next');
+    this.play = this.element('qb-play');
     this.tabs = [this.element('tab-qb-main'), this.element('tab-qb-side')];
     this.root.addEventListener('keydown', (event) => {
       if (event.key !== 'Tab') return;
@@ -41,22 +48,29 @@ export class QuestBoard {
       (event.shiftKey ? controls.at(-1) : controls.at(0))?.focus();
     });
     this.tabs.forEach((tab, i) => tab.addEventListener('click', () => {
-      this.category = i === 0 ? 'main' : 'side';
-      this.renderList();
+      const category = i === 0 ? 'main' : 'side';
+      if (this.category !== category) {
+        this.category = category;
+        this.renderList();
+      }
+      this.setListOpen(true);
     }));
-    this.back.addEventListener('click', () => {
-      this.root.classList.remove('qb-detail-open');
-      this.list.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
-    });
-    this.prev.addEventListener('click', () => this.moveSlide(-1));
+    this.listToggle.addEventListener('click', () => this.setListOpen(this.browser.classList.contains('hidden')));
+    this.element('qb-list-shade').addEventListener('click', () => this.dismissList());
     this.next.addEventListener('click', () => this.moveSlide(1));
+    this.play.addEventListener('click', () => {
+      this.playbackOverride = !this.isPlaying();
+      this.updatePlayback();
+    });
+    this.reducedMotion.addEventListener('change', () => this.updatePlayback());
+    document.addEventListener('visibilitychange', () => this.updatePlayback());
     this.element('qb-gallery').addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
       this.moveSlide(e.key === 'ArrowLeft' ? -1 : 1);
     });
     this.art.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'mouse') return;
+      if (e.button !== 0) return;
       this.touchStart = { x: e.clientX, y: e.clientY };
       this.art.setPointerCapture(e.pointerId);
     });
@@ -64,8 +78,9 @@ export class QuestBoard {
       const start = this.touchStart;
       this.touchStart = undefined;
       if (!start) return;
-      const dx = e.clientX - start.x;
-      const dy = e.clientY - start.y;
+      const rotated = document.body.classList.contains('force-landscape');
+      const dx = rotated ? e.clientY - start.y : e.clientX - start.x;
+      const dy = rotated ? start.x - e.clientX : e.clientY - start.y;
       if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.4) this.moveSlide(dx < 0 ? 1 : -1);
     });
     this.art.addEventListener('pointercancel', () => { this.touchStart = undefined; });
@@ -82,14 +97,22 @@ export class QuestBoard {
     this.category = quests.find((q) => q.id === trackedId)?.category ?? 'main';
     this.selectionByCategory[this.category] = trackedId;
     this.root.classList.remove('hidden');
+    this.setListOpen(false, false);
     this.renderList();
     this.tabs[this.category === 'main' ? 0 : 1].focus({ preventScroll: true });
   }
 
-  close(): void {
+  close(restoreFocus = true): void {
     this.root.classList.add('hidden');
-    this.restoreFocus?.focus({ preventScroll: true });
+    this.setListOpen(false, false);
+    if (restoreFocus) this.restoreFocus?.focus({ preventScroll: true });
     this.restoreFocus = undefined;
+  }
+
+  dismissList(): boolean {
+    if (this.browser.classList.contains('hidden')) return false;
+    this.setListOpen(false);
+    return true;
   }
 
   private element<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -103,8 +126,6 @@ export class QuestBoard {
       tab.classList.toggle('active', active);
       tab.setAttribute('aria-pressed', String(active));
     });
-    this.element('qb-main-count').textContent = String(this.quests.filter((q) => q.category === 'main' && !q.completed).length);
-    this.element('qb-side-count').textContent = String(this.quests.filter((q) => q.category === 'side' && !q.completed).length);
     this.element('qb-list-title').textContent = this.category === 'main' ? '主线任务' : '支线与探索';
     this.element('qb-stats').textContent = `${filtered.filter((q) => q.completed).length}/${filtered.length} 已完成`;
     this.list.replaceChildren();
@@ -118,21 +139,33 @@ export class QuestBoard {
       button.querySelector('.qb-item-title')!.textContent = title;
       button.addEventListener('click', () => {
         this.select(q);
-        this.root.classList.add('qb-detail-open');
-        if (this.back.getClientRects().length) this.back.focus();
+        this.setListOpen(false);
       });
       this.list.append(button);
     }
     this.list.scrollTop = 0;
-    this.root.classList.remove('qb-detail-open');
     const initial = filtered.find((q) => q.id === this.selectionByCategory[this.category]) ??
       filtered.find((q) => q.id === this.trackedId) ?? filtered.find((q) => !q.completed) ?? filtered[0];
     this.selected = undefined;
     this.detail.classList.toggle('hidden', !initial);
-    if (initial) {
-      this.select(initial);
-      this.list.querySelector<HTMLElement>('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+    if (initial) this.select(initial);
+    else {
+      this.slides = [];
+      this.updatePlayback();
     }
+  }
+
+  private setListOpen(open: boolean, focus = true): void {
+    this.browser.classList.toggle('hidden', !open);
+    this.element('qb-list-shade').classList.toggle('hidden', !open);
+    this.listToggle.setAttribute('aria-expanded', String(open));
+    this.detail.inert = open;
+    if (focus) {
+      const selected = open ? this.list.querySelector<HTMLButtonElement>('[aria-current="true"]') : null;
+      if (selected) selected.focus();
+      else this.listToggle.focus({ preventScroll: true });
+    }
+    this.updatePlayback();
   }
 
   private select(q: QuestInfo): void {
@@ -150,7 +183,6 @@ export class QuestBoard {
     this.renderRewards(q.rewardText);
     this.slides = questArtwork(q.id, title, q.category);
     this.slide = 0;
-    this.renderDots();
     this.renderSlide();
     this.updateStatus();
     this.detail.querySelector('.qb-detail-scroll')!.scrollTop = 0;
@@ -163,8 +195,14 @@ export class QuestBoard {
       const reward = document.createElement('span');
       reward.className = 'qb-reward';
       const icon = document.createElement('span');
-      icon.className = 'utility-art';
-      icon.dataset.art = label.includes('金币') ? 'coin' : label.includes('魔戒') ? 'ring' : label.includes('灯') ? 'lamp' : 'star';
+      if (label.includes('飞毯')) {
+        icon.className = 'action-art';
+        icon.style.setProperty('--art-x', '100%');
+        icon.style.setProperty('--art-y', '0%');
+      } else {
+        icon.className = 'utility-art';
+        icon.dataset.art = label.includes('金币') ? 'coin' : label.includes('魔戒') ? 'ring' : label.includes('灯') ? 'lamp' : 'star';
+      }
       icon.setAttribute('aria-hidden', 'true');
       reward.append(icon, label);
       box.append(reward);
@@ -190,22 +228,6 @@ export class QuestBoard {
     this.element('qb-track-label').textContent = q.completed ? '已完成' : tracked ? '继续任务' : '追踪并返回';
   }
 
-  private renderDots(): void {
-    const dots = this.element('qb-gallery-dots');
-    dots.replaceChildren();
-    if (this.slides.length < 2) return;
-    for (let i = 0; i < this.slides.length; i++) {
-      const dot = document.createElement('button');
-      dot.type = 'button';
-      dot.setAttribute('aria-label', `查看第 ${i + 1} 张插图`);
-      dot.addEventListener('click', () => {
-        this.slide = i;
-        this.renderSlide();
-      });
-      dots.append(dot);
-    }
-  }
-
   private moveSlide(step: number): void {
     if (this.slides.length < 2) return;
     this.slide = (this.slide + step + this.slides.length) % this.slides.length;
@@ -217,10 +239,25 @@ export class QuestBoard {
     this.art.src = art.src;
     this.art.alt = art.alt;
     const multiple = this.slides.length > 1;
-    this.prev.classList.toggle('hidden', !multiple);
-    this.next.classList.toggle('hidden', !multiple);
     this.element('qb-gallery-controls').classList.toggle('hidden', !multiple);
-    Array.from(this.element('qb-gallery-dots').children).forEach((dot, i) => dot.setAttribute('aria-current', String(this.slide === i)));
     this.count.textContent = `${this.slide + 1}/${this.slides.length}`;
+    this.next.setAttribute('aria-label', `下一张插图，当前第 ${this.slide + 1} 张，共 ${this.slides.length} 张`);
+    this.updatePlayback();
+  }
+
+  private isPlaying(): boolean {
+    return this.playbackOverride ?? !this.reducedMotion.matches;
+  }
+
+  private updatePlayback(): void {
+    window.clearTimeout(this.slideTimer);
+    this.slideTimer = undefined;
+    const playing = this.isPlaying();
+    this.play.dataset.playing = String(playing);
+    this.play.setAttribute('aria-label', playing ? '暂停插图轮播' : '播放插图轮播');
+    if (playing && this.slides.length > 1 && !document.hidden && this.browser.classList.contains('hidden') &&
+      !this.root.classList.contains('hidden')) {
+      this.slideTimer = window.setTimeout(() => this.moveSlide(1), SLIDE_INTERVAL_MS);
+    }
   }
 }

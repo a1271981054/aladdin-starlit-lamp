@@ -365,55 +365,53 @@
           <header class="qb-header">
             <div class="qb-title-group">
               <span class="qb-emblem action-art" style="--art-x: 0%; --art-y: 66.6667%" aria-hidden="true"></span>
-              <h2 id="qb-title">冒险任务</h2>
+              <h2 id="qb-title"><img class="qb-wordmark" src="./ui/quest-title.webp" alt="冒险任务" /></h2>
             </div>
+            <nav class="qb-tabs" aria-label="任务分类">
+              <button id="tab-qb-main" class="qb-tab active" type="button" aria-pressed="true" aria-controls="qb-browser"><img class="qb-wordmark" src="./ui/quest-main-text.webp" alt="主线任务" /></button>
+              <button id="tab-qb-side" class="qb-tab" type="button" aria-pressed="false" aria-controls="qb-browser"><img class="qb-wordmark" src="./ui/quest-side-text.webp" alt="支线与探索" /></button>
+              <button id="qb-toggle-list" class="qb-list-toggle qb-tool" type="button" aria-expanded="false" aria-controls="qb-browser"><span class="action-art" style="--art-x: 33.3333%; --art-y: 66.6667%" aria-hidden="true"></span>任务列表</button>
+            </nav>
             <div class="qb-header-actions">
-              <button id="btn-qb-save" class="hud-ornate-pill" type="button"><span class="action-art" style="--art-x: 66.6667%; --art-y: 100%" aria-hidden="true"></span>保存</button>
-              <button id="btn-close-qb" class="hud-ornate-pill" type="button" aria-label="关闭任务面板"><span class="action-art" style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span></button>
+              <button id="btn-qb-save" class="qb-tool" type="button" aria-label="保存进度" title="保存进度"><span class="action-art" style="--art-x: 66.6667%; --art-y: 100%" aria-hidden="true"></span></button>
+              <button id="btn-close-qb" class="qb-tool" type="button" aria-label="关闭任务面板" title="关闭任务面板"><span class="action-art" style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span></button>
             </div>
           </header>
           <div class="qb-body">
-            <nav class="qb-tabs" aria-label="任务分类">
-              <button id="tab-qb-main" class="qb-tab active" type="button" aria-pressed="true"><span class="action-art" style="--art-x: 0%; --art-y: 66.6667%" aria-hidden="true"></span>主线<span id="qb-main-count" class="qb-tab-count"></span></button>
-              <button id="tab-qb-side" class="qb-tab" type="button" aria-pressed="false"><span class="action-art" style="--art-x: 33.3333%; --art-y: 66.6667%" aria-hidden="true"></span>支线与探索<span id="qb-side-count" class="qb-tab-count"></span></button>
-            </nav>
-            <section class="qb-browser" aria-label="冒险任务列表">
+            <article id="qb-detail" class="qb-detail" aria-labelledby="qb-detail-title">
+              <div class="qb-detail-scroll">
+                <div class="qb-overview">
+                  <div class="qb-objective">
+                    <div class="qb-objective-head">
+                      <span id="qb-detail-state" class="qb-detail-state"></span>
+                      <span id="qb-progress" class="qb-progress"></span>
+                    </div>
+                    <h3 id="qb-detail-title"></h3>
+                    <div id="qb-progressbar" class="qb-progressbar" role="progressbar" aria-label="任务进度"><span></span></div>
+                    <p id="qb-description" class="qb-description"></p>
+                  </div>
+                  <div id="qb-gallery" class="qb-gallery" role="group" aria-label="任务插图轮播">
+                    <img id="qb-art" class="qb-art" alt="" decoding="async" draggable="false" />
+                    <div id="qb-gallery-controls" class="qb-gallery-controls">
+                      <button id="qb-next" type="button" aria-label="下一张插图"><span id="qb-image-count" aria-hidden="true"></span></button>
+                      <button id="qb-play" type="button" aria-label="暂停插图轮播"></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <footer class="qb-detail-foot">
+                <div class="qb-rewards"><h4>奖励</h4><div id="qb-reward"></div></div>
+                <button id="qb-track" class="qb-track-btn" type="button"><span id="qb-track-label"></span><span class="action-art" style="--art-x: 0%; --art-y: 100%" aria-hidden="true"></span></button>
+              </footer>
+            </article>
+            <div id="qb-list-shade" class="qb-list-shade hidden" aria-hidden="true"></div>
+            <section id="qb-browser" class="qb-browser hidden" aria-labelledby="qb-list-title">
               <div class="qb-list-head">
                 <strong id="qb-list-title"></strong>
                 <span id="qb-stats" class="qb-stats"></span>
               </div>
               <div id="qb-list" class="qb-list" aria-label="任务列表"></div>
             </section>
-            <article id="qb-detail" class="qb-detail" aria-labelledby="qb-detail-title">
-              <button id="qb-back" class="qb-back" type="button"><span class="action-art" style="--art-x: 100%; --art-y: 66.6667%" aria-hidden="true"></span>任务列表</button>
-              <div class="qb-detail-scroll">
-                <div id="qb-gallery" class="qb-gallery" role="group" aria-label="任务插图轮播">
-                  <img id="qb-art" class="qb-art" alt="" decoding="async" draggable="false" />
-                  <div class="qb-hero-caption">
-                    <span id="qb-detail-state" class="qb-detail-state"></span>
-                    <h3 id="qb-detail-title"></h3>
-                  </div>
-                  <div id="qb-gallery-controls" class="qb-gallery-controls">
-                    <button id="qb-prev" class="qb-gallery-arrow action-art" style="--art-x: 100%; --art-y: 66.6667%" type="button" aria-label="上一张"></button>
-                    <div id="qb-gallery-dots" class="qb-gallery-dots"></div>
-                    <button id="qb-next" class="qb-gallery-arrow action-art" style="--art-x: 0%; --art-y: 100%" type="button" aria-label="下一张"></button>
-                    <span id="qb-image-count" class="qb-image-count" aria-live="polite"></span>
-                  </div>
-                </div>
-                <div class="qb-objective">
-                  <div class="qb-objective-head">
-                    <h4>任务目标</h4>
-                    <span id="qb-progress" class="qb-progress"></span>
-                  </div>
-                  <div id="qb-progressbar" class="qb-progressbar" role="progressbar" aria-label="任务进度"><span></span></div>
-                  <p id="qb-description" class="qb-description"></p>
-                </div>
-              </div>
-              <footer class="qb-detail-foot">
-                <div class="qb-rewards"><h4>任务奖励</h4><div id="qb-reward"></div></div>
-                <button id="qb-track" class="qb-track-btn" type="button"><span id="qb-track-label"></span><span class="action-art" style="--art-x: 0%; --art-y: 100%" aria-hidden="true"></span></button>
-              </footer>
-            </article>
           </div>
         </div>
       </div>

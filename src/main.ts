@@ -853,7 +853,7 @@ async function enterOpenWorld(
   ui.showRubOverlay(false);
   portraitLandscapeModal.classList.add('hidden');
   mapModal.classList.add('hidden');
-  questBoardModal.classList.add('hidden');
+  questBoard.close(false);
   subtitleBar.classList.add('hidden');
 
   if (mode === 'saved' && activeWorld) {
@@ -982,6 +982,9 @@ hudQuestCard.addEventListener('click', openQuestBoard);
 btnQuests.addEventListener('click', openQuestBoard);
 btnCloseQb.addEventListener('click', closeQuestBoard);
 btnQbSave.addEventListener('click', () => activeWorld?.saveNow());
+questBoardModal.addEventListener('click', (event) => {
+  if (event.target === questBoardModal && !questBoard.dismissList()) closeQuestBoard();
+});
 
 btnSave.addEventListener('click', () => activeWorld?.saveNow());
 
@@ -1320,7 +1323,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
     if (!questBoardModal.classList.contains('hidden')) {
-      closeQuestBoard();
+      if (!questBoard.dismissList()) closeQuestBoard();
       return;
     }
   }
@@ -1364,7 +1367,7 @@ btnHome.addEventListener('click', () => {
   audio.stopVoice();
   hud.classList.add('hidden');
   closeWorldMap();
-  questBoardModal.classList.add('hidden');
+  questBoard.close(false);
   wishModal.classList.add('hidden');
   wishModal.dataset.caveWish = '0';
   cavePostcardModal.classList.add('hidden');
