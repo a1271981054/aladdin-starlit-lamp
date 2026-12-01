@@ -134,6 +134,50 @@ function pushBoxCollider(colliders: ColliderBox[], x: number, z: number, halfX: 
 /* ====================================================================== *
  * 1. SOUTH · CRESCENT HARBOUR & SILK ROAD PIER
  * ====================================================================== */
+
+type HullSection = readonly [startZ: number, endZ: number, halfWidth: number, bottomY: number, topY: number];
+
+// Horizontal slices through the actual dhow GLB normalized to 12.8 m.
+// Store only the solid hull below the rigging, with smaller sections at the bow and stern.
+const DHOW_HULL: readonly HullSection[] = [
+  [-6.28, -5.43, 0.72, 1.55, 4.15],
+  [-5.43, -4.45, 1.30, 0.45, 4.10],
+  [-4.45, -3.22, 1.79, 0.27, 3.96],
+  [-3.22, -1.82, 2.14, 0.14, 3.78],
+  [-1.82, 1.60, 2.47, 0.02, 3.70],
+  [1.60, 3.08, 2.23, 0.25, 3.85],
+  [3.08, 4.35, 1.97, 0.30, 3.92],
+  [4.35, 5.30, 1.47, 0.82, 4.02],
+  [5.30, 6.18, 0.92, 1.38, 4.16],
+  [6.18, 6.76, 0.38, 2.26, 4.19]
+];
+
+const DHOW_FALLBACK_HULL: readonly HullSection[] = [
+  [-6.75, 6.75, 2.30, 0.10, 2.20],
+  [6.75, 8.25, 1.9, -0.10, 3.74],
+  [8.25, 9.90, 1.0, 0.80, 2.80]
+];
+
+function addShipHullColliders(holder: THREE.Group, worldColliders: ColliderBox[], sections: readonly HullSection[]): ColliderBox[] {
+  const sin = Math.sin(holder.rotation.y);
+  const cos = Math.cos(holder.rotation.y);
+  return sections.map(([startZ, endZ, halfWidth, bottomY, topY]) => {
+    const centerZ = (startZ + endZ) * 0.5;
+    const halfLength = (endZ - startZ) * 0.5;
+    const x = holder.position.x + sin * centerZ;
+    const z = holder.position.z + cos * centerZ;
+    const halfX = Math.abs(cos) * halfWidth + Math.abs(sin) * halfLength;
+    const halfZ = Math.abs(sin) * halfWidth + Math.abs(cos) * halfLength;
+    const section = {
+      minX: x - halfX, maxX: x + halfX,
+      minZ: z - halfZ, maxZ: z + halfZ,
+      minY: holder.position.y + bottomY, maxY: holder.position.y + topY
+    };
+    worldColliders.push(section);
+    return section;
+  });
+}
+
 export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
   const m = mats();
   const group = new THREE.Group();
@@ -192,6 +236,7 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
     holder.position.set(anchor.x, -1.65, anchor.z);
     holder.rotation.y = idx === 0 ? -0.12 : Math.PI + 0.12;
     group.add(holder);
+    const fallbackHull = addShipHullColliders(holder, deps.colliders, DHOW_FALLBACK_HULL);
     artInto(holder, 'harbor_dhow_ship', 12.8, () => {
       const fb = new THREE.Group();
       const hull = mesh(new THREE.BoxGeometry(4.6, 2.1, 13.5), m.wood, 0, 1.15, 0);
@@ -208,8 +253,16 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
       sail2.rotation.y = Math.PI * 0.5;
       fb.add(sail1, sail2);
       return fb;
-    }, { collide: false });
-    deps.circles.push({ x: anchor.x, z: anchor.z, radius: 3.6, maxY: 3.2 });
+    }, {
+      collide: false,
+      align: () => {
+        for (const section of fallbackHull) {
+          const index = deps.colliders.indexOf(section);
+          if (index >= 0) deps.colliders.splice(index, 1);
+        }
+        addShipHullColliders(holder, deps.colliders, DHOW_HULL);
+      }
+    });
   }
 
   // Lighthouse (GLB-first) + real light
@@ -307,9 +360,9 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
     deps.circles.push({ x: px, z: pz, radius: 0.5, maxY: quayTopY + ph });
   }
 
-  // Cattail reeds at the water's edge (plant_oasis_reeds, GLB-first)
+  // Small salt-tolerant reed beds beyond the quay's stair edges.
   const harbourReeds: Array<[number, number]> = [
-    [-20, 114], [-6, 115], [12, 114], [26, 113], [-34, 112]
+    [-37, 110], [38, 110]
   ];
   for (const [rx, rz] of harbourReeds) {
     const holder = new THREE.Group();
@@ -325,7 +378,7 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
         fb.add(blade);
       }
       return fb;
-    });
+    }, { collide: false });
   }
 
   // Weathered boulder groups breaking up the quay edges (rock_desert_cluster)
@@ -427,8 +480,8 @@ export function buildCrimsonCanyon(deps: RegionDeps): THREE.Group {
     group.add(rib);
   }
 
-  // Acacia trees on the canyon rim
-  for (const [tx, tz, th] of [[-70, 60, 6], [-128, 66, 5.6], [-86, 112, 6.4], [-124, 112, 5.2]] as Array<[number, number, number]>) {
+  // Two isolated acacias in sheltered canyon gullies.
+  for (const [tx, tz, th] of [[-128, 66, 5.6], [-124, 112, 5.2]] as const) {
     const holder = new THREE.Group();
     holder.position.set(tx, groundAt(tx, tz), tz);
     group.add(holder);
@@ -441,7 +494,7 @@ export function buildCrimsonCanyon(deps: RegionDeps): THREE.Group {
         fb.add(pad);
       }
       return fb;
-    });
+    }, { collide: false });
     deps.circles.push({ x: tx, z: tz, radius: 0.5, maxY: groundAt(tx, tz) + th });
   }
 
@@ -515,6 +568,7 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
 
   // Sundial pedestal (m8 day/night 机关)
   const sundial = new THREE.Group();
+  sundial.name = 'ruins-sundial';
   sundial.position.set(RUINS_ANCHOR.sundial.x, courtY, RUINS_ANCHOR.sundial.z);
   group.add(sundial);
   artInto(sundial, 'sundial_pedestal', 2.2, () => {
@@ -565,6 +619,7 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
 
   // Secret hatch to the palace undercroft (opens at night after solving m8)
   const hatch = new THREE.Group();
+  hatch.name = 'ruins-hatch';
   hatch.position.set(RUINS_ANCHOR.hatch.x, groundAt(RUINS_ANCHOR.hatch.x, RUINS_ANCHOR.hatch.z) + 0.08, RUINS_ANCHOR.hatch.z);
   group.add(hatch);
   hatch.add(mesh(new THREE.CylinderGeometry(1.9, 2.0, 0.18, 12), new THREE.MeshStandardMaterial({ color: 0x24405e, roughness: 0.5, metalness: 0.4 }), 0, 0, 0));
@@ -578,40 +633,24 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
   hatch.add(hatchGlow);
   hatch.userData.glow = hatchGlow;
 
-  // Courtyard olive trees
-  for (const [tx, tz] of [[-124, -96], [-86, -98], [-128, -70], [-84, -68]] as Array<[number, number]>) {
-    const holder = new THREE.Group();
-    holder.position.set(tx, groundAt(tx, tz), tz);
-    group.add(holder);
-    artInto(holder, 'tree_olive_courtyard', 6.2, () => {
-      const fb = new THREE.Group();
-      fb.add(mesh(new THREE.CylinderGeometry(0.3, 0.5, 3, 6), m.wood, 0, 1.5, 0));
-      const leaf = new THREE.MeshStandardMaterial({ color: 0x7d8f5e, roughness: 0.85 });
-      for (const [cx, cy, cz, cr] of [[0, 3.9, 0, 2.2], [1.2, 3.2, 0.6, 1.5], [-1.1, 3.3, -0.5, 1.6]] as Array<[number, number, number, number]>) {
-        fb.add(mesh(new THREE.SphereGeometry(cr, 7, 5), leaf, cx, cy, cz));
-      }
-      return fb;
-    });
-  }
+  // An old olive in the sheltered lee of the ruin wall.
+  const olive = new THREE.Group();
+  const oliveX = -127;
+  const oliveZ = -96;
+  olive.position.set(oliveX, groundAt(oliveX, oliveZ), oliveZ);
+  group.add(olive);
+  artInto(olive, 'tree_olive_courtyard', 5.2, () => {
+    const fb = new THREE.Group();
+    fb.add(mesh(new THREE.CylinderGeometry(0.3, 0.5, 3, 6), m.wood, 0, 1.5, 0));
+    const leaf = new THREE.MeshStandardMaterial({ color: 0x7d8f5e, roughness: 0.85 });
+    for (const [cx, cy, cz, cr] of [[0, 3.9, 0, 2.2], [1.2, 3.2, 0.6, 1.5], [-1.1, 3.3, -0.5, 1.6]] as const) {
+      fb.add(mesh(new THREE.SphereGeometry(cr, 7, 5), leaf, cx, cy, cz));
+    }
+    return fb;
+  }, { collide: false });
+  deps.circles.push({ x: oliveX, z: oliveZ, radius: 0.55, maxY: olive.position.y + 5.2 });
 
-  // Date palms and boulder groups framing the ruined temple (GLB-first)
-  for (const [px, pz, ph] of [[-88, -70, 8.6], [-122, -100, 9.0], [-78, -104, 8.2], [-130, -62, 8.8]] as Array<[number, number, number]>) {
-    const holder = new THREE.Group();
-    holder.position.set(px, groundAt(px, pz), pz);
-    group.add(holder);
-    artInto(holder, 'tree_date_palm_tall', ph, () => {
-      const fb = new THREE.Group();
-      fb.add(mesh(new THREE.CylinderGeometry(0.22, 0.4, ph * 0.72, 7), m.wood, 0, ph * 0.36, 0));
-      for (let i = 0; i < 7; i++) {
-        const a = (i / 7) * Math.PI * 2;
-        const frond = mesh(new THREE.ConeGeometry(0.6, 2.9, 4), new THREE.MeshStandardMaterial({ color: 0x3f7d3a, roughness: 0.85, side: THREE.DoubleSide }), Math.cos(a) * 1.05, ph * 0.72, Math.sin(a) * 1.05);
-        frond.rotation.z = -1.1;
-        frond.rotation.y = a;
-        fb.add(frond);
-      }
-      return fb;
-    });
-  }
+  // Boulder groups framing the ruined temple (GLB-first).
   for (const [bx, bz] of [[-134, -88], [-76, -92], [-116, -108]] as Array<[number, number]>) {
     const holder = new THREE.Group();
     holder.position.set(bx, groundAt(bx, bz), bz);
@@ -751,27 +790,12 @@ export function buildPremiumDecor(zone: Exclude<ExpansionRegionId, 'sky'>): THRE
     }, quayY);
 
   } else if (zone === 'canyon') {
-    /* ---- canyon: second barricade + extra acacia variant at the ambush ---- */
+    /* ---- canyon: second barricade near the ambush ---- */
     place('bandit_barricade_b', 2.1, -98, 96, 0, simpleBox(4.6, 2.1, 1.6, m.wood));
-    place('tree_acacia_desert_b', 5.6, -118, 118, 0, () => {
-      const g = new THREE.Group();
-      g.add(mesh(new THREE.CylinderGeometry(0.2, 0.36, 3, 6), m.wood, 0, 1.5, 0));
-      for (const [ox, oz, r] of [[0, 0, 2.4], [1.2, 0.5, 1.7]] as Array<[number, number, number]>) {
-        g.add(mesh(new THREE.CylinderGeometry(r, r * 0.8, 0.28, 9), new THREE.MeshStandardMaterial({ color: 0x6f7c3a, roughness: 0.9 }), ox, 3.2, oz));
-      }
-      return g;
-    });
 
   } else {
-    /* ---- ruins: extra magic pillar variant + reeds along the mound edge ---- */
+    /* ---- ruins: an exposed magic pillar at the mound edge ---- */
     place('magic_barrier_pillar_b', 4.0, -122, -96, 0.4, simpleBox(1.2, 3.6, 1.2, m.sandstone));
-    place('plant_oasis_reeds_b', 1.5, -88, -108, 1.1, () => {
-      const g = new THREE.Group();
-      const rm = new THREE.MeshStandardMaterial({ color: 0x4c7c3e, roughness: 0.8, side: THREE.DoubleSide });
-      for (let k = 0; k < 5; k++) g.add(mesh(new THREE.ConeGeometry(0.05, 1.0, 4), rm, (k - 2) * 0.13, 0.5, 0));
-      return g;
-    });
-
   }
 
   return group;

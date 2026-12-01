@@ -1,122 +1,92 @@
 import * as THREE from 'three';
 
-/**
- * Reusable water physics for the open world.
- *
- * The module owns no water art: callers register one {@link WaterZone} per lake /
- * sea / canal (alongside the basin mesh they already build) and then query:
- *   - `sample(x, z)` for wading / swimming rules and foot placement,
- *   - `splash(x, z, strength)` for footsteps, jumps, oars and creature wakes,
- *   - `isCameraSubmerged(camera)` for underwater tint / audio,
- *   - `update(dt, camera)` once per frame to advance the ripple rings.
- *
- * Ripples are a single pooled {@link THREE.InstancedMesh}, so the entire effect
- * costs one draw call no matter how many rings are alive (soft cap ~48). Rings
- * expand from a small ring to ~1.6 m over ~0.9 s while fading, and are placed
- * flat on the zone's water surface.
- *
- * Add `group` to the scene without a transform (rings are authored in world
- * space) and call `dispose()` when tearing the world down.
- */
-
 export interface WaterZone {
   id: string;
-  /** world Y of the flat water surface */
+  /** World Y of the still water surface. */
   surfaceY: number;
-  /** how deep the floor is under (x,z); return surfaceY for dry land */
+  /** Height of the basin floor, or the surface height for dry ground. */
   bedY: (x: number, z: number) => number;
-  /** fast rejection test in world XZ */
   contains: (x: number, z: number) => boolean;
 }
 
 export interface WaterSample {
   inWater: boolean;
-  /** 0 when dry; positive metres of water under the feet */
+  /** Positive metres between the basin floor and the surface. */
   depth: number;
   surfaceY: number;
   bedY: number;
-  /** 'dry' | 'wade' (knee-deep) | 'swim' (feet off the floor) */
   mode: 'dry' | 'wade' | 'swim';
 }
 
 export interface WaterPhysicsOptions {
   zones: WaterZone[];
-  /** depth above which the character swims instead of wading (default 1.15) */
   swimDepth?: number;
-  /** depth below which nothing is drawn (default 0.06) */
   wetDepth?: number;
-  /** ripple rings spawned per second while moving in water */
-  rippleRate?: number;
 }
 
 export interface WaterPhysics {
   group: THREE.Group;
   sample(x: number, z: number): WaterSample;
-  /** call every frame; drives ripple animation + lifetime */
   update(dt: number, camera: THREE.Camera): void;
-  /** spawn a splash ring at a world position (wading footsteps, jumps into water) */
+  /** A compact circular impulse for footsteps and landings. */
   splash(x: number, z: number, strength: number): void;
-  /** true when the camera is below any water surface at its XZ (for underwater tint) */
+  /** A pair of wakes left by the arms. Heading is measured from +Z. */
+  stroke(x: number, z: number, heading: number, strength?: number): void;
   isCameraSubmerged(camera: THREE.Camera): boolean;
   dispose(): void;
 }
 
-const DEFAULT_SWIM_DEPTH = 1.15;
-const DEFAULT_WET_DEPTH = 0.06;
-const DEFAULT_RIPPLE_RATE = 4;
-
-/** Ring pool size. One InstancedMesh keeps this at a single draw call. */
 const MAX_RINGS = 48;
-const RING_LIFE = 0.9;
-const RING_START_RADIUS = 0.1;
-const RING_END_RADIUS = 1.6;
-const RING_BASE_OPACITY = 0.55;
-/** Rings float this far above the zone surface so they never z-fight the water. */
-const RING_Y_LIFT = 0.02;
-/** Auto-wake ripples keep trickling for this long after the last `splash()`. */
-const WAKE_MEMORY = 0.5;
-/** Rings farther than this from the camera are skipped (cheap LOD). */
-const CULL_DISTANCE = 90;
-/** Auto-wake only emits when the splash source is this close to the camera. */
-const WAKE_EMIT_DISTANCE = 60;
+const CULL_DISTANCE_SQUARED = 90 ** 2;
+const SURFACE_OFFSET = 0.026;
 
 interface RingSlot {
-  alive: boolean;
   age: number;
   life: number;
   x: number;
   y: number;
   z: number;
-  startRadius: number;
-  endRadius: number;
-  baseFade: number;
+  heading: number;
+  spread: number;
+  strength: number;
+  stroke: boolean;
 }
 
-/**
- * Vertex shader for the instanced ring pool. `instanceMatrix` is declared by
- * three.js itself for InstancedMesh (`USE_INSTANCING`), so we only add the
- * per-instance fade attribute. `modelMatrix` is the (identity) group matrix.
- */
 const RING_VERTEX_SHADER = /* glsl */ `
-  attribute float aFade;
-  varying float vFade;
+  attribute vec3 aRipple;
+  varying vec3 vRipple;
+  varying vec2 vRing;
+
   void main() {
-    vFade = aFade;
+    vRipple = aRipple;
+    vRing = position.xz;
     vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * viewMatrix * world;
   }
 `;
 
-/**
- * Fragment shader: a soft additive foam/ripple ring. The per-instance `aFade`
- * already carries strength * lifetime, so a strength-1 ring peaks at 0.55.
- */
 const RING_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uColor;
-  varying float vFade;
+  varying vec3 vRipple;
+  varying vec2 vRing;
+
   void main() {
-    if (vFade <= 0.002) discard;
-    gl_FragColor = vec4(uColor, vFade);
+    if (vRipple.x < 0.003) discard;
+    float distance = length(vRing);
+    float wobble = sin(dot(vRing, vec2(14.5, 9.3)) + vRipple.z) * 0.02;
+    float width = clamp(fwidth(distance) + 0.024, 0.025, 0.085);
+    float crest = 1.0 - smoothstep(0.0, width, abs(distance + wobble - 0.86));
+    float trail = 1.0 - smoothstep(0.0, width, abs(distance - wobble - 0.69));
+    float trough = 1.0 - smoothstep(0.0, width * 1.7, abs(distance + wobble - 0.78));
+    float grain = 0.55 + 0.45 * smoothstep(-0.74, 0.75, sin(dot(vRing, vec2(-12.0, 23.0)) - vRipple.z));
+    float wakeArc = 1.0 - smoothstep(0.02, 0.82, vRing.y);
+    float direction = mix(1.0, wakeArc, vRipple.y);
+    float alpha = (crest * 0.82 + trail * 0.38 + trough * 0.18) * direction * grain * vRipple.x;
+    if (alpha < 0.003) discard;
+    vec3 color = mix(vec3(0.03, 0.21, 0.24), uColor, clamp(crest + trail * 0.72, 0.0, 1.0));
+    gl_FragColor = vec4(color, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -126,53 +96,35 @@ class WaterPhysicsSystem implements WaterPhysics {
   private readonly zones: WaterZone[];
   private readonly swimDepth: number;
   private readonly wetDepth: number;
-  private readonly rippleRate: number;
-
   private readonly ringGeometry: THREE.RingGeometry;
   private readonly ringMaterial: THREE.ShaderMaterial;
   private readonly ringMesh: THREE.InstancedMesh;
-  private readonly ringFades: Float32Array;
-  private readonly fadeAttribute: THREE.InstancedBufferAttribute;
-  private readonly slots: RingSlot[] = [];
-  private cursor = 0;
-
-  /** Reused scratch object for composing instance matrices (no per-frame allocs). */
+  private readonly ringAttributes: THREE.InstancedBufferAttribute;
+  private readonly slots: Array<RingSlot | null> = Array(MAX_RINGS).fill(null);
   private readonly dummy = new THREE.Object3D();
-
-  // Last position handed to splash(): the source of the automatic wading wake.
-  private wakeX = 0;
-  private wakeY = 0;
-  private wakeZ = 0;
-  private wakeStrength = 0;
-  private wakeAge = Number.POSITIVE_INFINITY;
-  private wakeAccumulator = 0;
-
+  private cursor = 0;
   private disposed = false;
 
-  constructor(opts: WaterPhysicsOptions) {
-    this.zones = opts.zones;
-    this.swimDepth = opts.swimDepth ?? DEFAULT_SWIM_DEPTH;
-    this.wetDepth = opts.wetDepth ?? DEFAULT_WET_DEPTH;
-    this.rippleRate = Math.max(0, opts.rippleRate ?? DEFAULT_RIPPLE_RATE);
-
+  constructor(options: WaterPhysicsOptions) {
+    this.zones = options.zones;
+    this.swimDepth = options.swimDepth ?? 1.15;
+    this.wetDepth = options.wetDepth ?? 0.06;
     this.group.name = 'water-physics';
 
-    // One shared unit ring lying in XZ; slots scale it from 0.1 m to ~1.6 m.
-    this.ringGeometry = new THREE.RingGeometry(0.72, 1.0, 28, 1);
+    // Each instance draws the front, trough and trailing crest in one soft shader.
+    this.ringGeometry = new THREE.RingGeometry(0.54, 1.0, 32, 1);
     this.ringGeometry.rotateX(-Math.PI / 2);
-
-    this.ringFades = new Float32Array(MAX_RINGS);
-    this.fadeAttribute = new THREE.InstancedBufferAttribute(this.ringFades, 1);
-    this.fadeAttribute.setUsage(THREE.DynamicDrawUsage);
-    this.ringGeometry.setAttribute('aFade', this.fadeAttribute);
+    this.ringAttributes = new THREE.InstancedBufferAttribute(new Float32Array(MAX_RINGS * 3), 3);
+    this.ringAttributes.setUsage(THREE.DynamicDrawUsage);
+    this.ringGeometry.setAttribute('aRipple', this.ringAttributes);
 
     this.ringMaterial = new THREE.ShaderMaterial({
-      uniforms: { uColor: { value: new THREE.Color(0xc8f4ff) } },
+      uniforms: { uColor: { value: new THREE.Color(0xb6ebdf) } },
       vertexShader: RING_VERTEX_SHADER,
       fragmentShader: RING_FRAGMENT_SHADER,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      forceSinglePass: true,
       side: THREE.DoubleSide
     });
 
@@ -181,202 +133,126 @@ class WaterPhysicsSystem implements WaterPhysics {
     this.ringMesh.frustumCulled = false;
     this.ringMesh.renderOrder = 4;
     this.ringMesh.name = 'water-ripples';
-
-    this.dummy.quaternion.identity();
-    this.dummy.position.set(0, 0, 0);
+    this.ringMesh.visible = false;
     this.dummy.scale.setScalar(0);
     this.dummy.updateMatrix();
-    for (let i = 0; i < MAX_RINGS; i++) {
-      this.slots.push({
-        alive: false,
-        age: 0,
-        life: RING_LIFE,
-        x: 0,
-        y: 0,
-        z: 0,
-        startRadius: RING_START_RADIUS,
-        endRadius: RING_END_RADIUS,
-        baseFade: 0
-      });
-      this.ringMesh.setMatrixAt(i, this.dummy.matrix);
-    }
+    for (let i = 0; i < MAX_RINGS; i++) this.ringMesh.setMatrixAt(i, this.dummy.matrix);
     this.ringMesh.instanceMatrix.needsUpdate = true;
-    this.fadeAttribute.needsUpdate = true;
-
     this.group.add(this.ringMesh);
   }
 
   sample(x: number, z: number): WaterSample {
-    const zone = this.findZone(x, z);
-    if (!zone) {
-      return { inWater: false, depth: 0, surfaceY: 0, bedY: 0, mode: 'dry' };
+    for (const zone of this.zones) {
+      if (!zone.contains(x, z)) continue;
+      const bedY = zone.bedY(x, z);
+      const depth = Math.max(0, zone.surfaceY - bedY);
+      const inWater = depth > 0 && depth >= this.wetDepth;
+      const mode = !inWater ? 'dry' : depth > this.swimDepth ? 'swim' : 'wade';
+      return { inWater, depth, surfaceY: zone.surfaceY, bedY, mode };
     }
-    const bedY = zone.bedY(x, z);
-    const depth = Math.max(0, zone.surfaceY - bedY);
-    let mode: WaterSample['mode'] = 'dry';
-    if (depth > 0) mode = depth > this.swimDepth ? 'swim' : 'wade';
-    return { inWater: depth > 0, depth, surfaceY: zone.surfaceY, bedY, mode };
+    return { inWater: false, depth: 0, surfaceY: 0, bedY: 0, mode: 'dry' };
   }
 
   update(dt: number, camera: THREE.Camera): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.ringMesh.visible) return;
+    const step = Math.min(Math.max(0, dt), 0.1);
+    const { x: cameraX, z: cameraZ } = camera.position;
+    let remaining = 0;
 
-    // Clamp pathological frame stalls so rings cannot jump or outlive their pool.
-    const step = Math.min(Math.max(dt, 0), 0.1);
-    const camX = camera.position.x;
-    const camZ = camera.position.z;
-    const cullSq = CULL_DISTANCE * CULL_DISTANCE;
-    let instanceDirty = false;
-
-    for (let i = 0; i < this.slots.length; i++) {
+    for (let i = 0; i < MAX_RINGS; i++) {
       const ring = this.slots[i];
-      if (!ring.alive) continue;
-
+      if (!ring) continue;
       ring.age += step;
-      const t = ring.age / ring.life;
-      if (t >= 1) {
-        this.retireRing(i);
-        instanceDirty = true;
+      const elapsed = ring.age / ring.life;
+      if (elapsed >= 1) {
+        this.slots[i] = null;
+        this.ringAttributes.setX(i, 0);
+        this.dummy.scale.setScalar(0);
+        this.dummy.updateMatrix();
+        this.ringMesh.setMatrixAt(i, this.dummy.matrix);
         continue;
       }
 
-      const dx = ring.x - camX;
-      const dz = ring.z - camZ;
-      const visible = dx * dx + dz * dz <= cullSq;
-      const fadeOut = 1 - t;
-      // Ease-out expansion, quadratic fade: fast break, slow last ripple.
-      const radius = ring.startRadius + (ring.endRadius - ring.startRadius) * (1 - fadeOut * fadeOut);
-      const fade = visible ? ring.baseFade * fadeOut * fadeOut : 0;
-      this.writeInstance(i, ring.x, ring.y, ring.z, radius, fade);
-      instanceDirty = true;
+      remaining++;
+      const fadeOut = 1 - elapsed;
+      const radius = THREE.MathUtils.lerp(0.12, ring.spread, 1 - fadeOut * fadeOut);
+      const dx = ring.x - cameraX;
+      const dz = ring.z - cameraZ;
+      const nearby = dx * dx + dz * dz <= CULL_DISTANCE_SQUARED;
+      const opacity = nearby ? ring.strength * fadeOut ** 1.5 * 0.48 : 0;
+      this.writeRing(i, ring, radius, opacity);
     }
 
-    // Wading wake: after a splash, keep trickling faint rings at `rippleRate`
-    // per second while the source stays fresh and near the camera.
-    if (this.rippleRate > 0 && this.wakeAge < WAKE_MEMORY) {
-      this.wakeAge += step;
-      const dx = this.wakeX - camX;
-      const dz = this.wakeZ - camZ;
-      if (dx * dx + dz * dz <= WAKE_EMIT_DISTANCE * WAKE_EMIT_DISTANCE) {
-        this.wakeAccumulator += step * this.rippleRate;
-        while (this.wakeAccumulator >= 1) {
-          this.wakeAccumulator -= 1;
-          const jitterX = (Math.random() - 0.5) * 0.34;
-          const jitterZ = (Math.random() - 0.5) * 0.34;
-          this.spawnRing(
-            this.wakeX + jitterX,
-            this.wakeY,
-            this.wakeZ + jitterZ,
-            this.wakeStrength * 0.55
-          );
-          instanceDirty = true;
-        }
-      } else {
-        this.wakeAccumulator = 0;
-      }
-    }
-
-    if (instanceDirty) {
-      this.ringMesh.instanceMatrix.needsUpdate = true;
-      this.fadeAttribute.needsUpdate = true;
-    }
+    this.ringMesh.visible = remaining > 0;
+    this.ringMesh.instanceMatrix.needsUpdate = true;
+    this.ringAttributes.needsUpdate = true;
   }
 
   splash(x: number, z: number, strength: number): void {
-    if (this.disposed) return;
-    const zone = this.findZone(x, z);
-    if (!zone) return;
-    // Nothing is drawn below wetDepth: damp sand does not ripple.
-    if (zone.surfaceY - zone.bedY(x, z) < this.wetDepth) return;
+    this.emitRing(x, z, 0, strength, false);
+  }
 
-    const surfaceY = zone.surfaceY + RING_Y_LIFT;
-    this.spawnRing(x, surfaceY, z, strength);
-
-    // Remember the source so update() can keep a subtle wading wake going.
-    this.wakeX = x;
-    this.wakeY = surfaceY;
-    this.wakeZ = z;
-    this.wakeStrength = THREE.MathUtils.clamp(strength, 0.05, 1);
-    this.wakeAge = 0;
-    this.wakeAccumulator = 0;
+  stroke(x: number, z: number, heading: number, strength = 0.8): void {
+    const forwardX = Math.sin(heading);
+    const forwardZ = Math.cos(heading);
+    const handX = x + forwardX * 0.24;
+    const handZ = z + forwardZ * 0.24;
+    this.emitRing(handX - forwardZ * 0.31, handZ + forwardX * 0.31, heading - 0.29, strength, true);
+    this.emitRing(handX + forwardZ * 0.31, handZ - forwardX * 0.31, heading + 0.29, strength, true);
   }
 
   isCameraSubmerged(camera: THREE.Camera): boolean {
     const { x, y, z } = camera.position;
-    for (const zone of this.zones) {
-      if (!zone.contains(x, z)) continue;
-      return y < zone.surfaceY;
-    }
-    return false;
+    const water = this.sample(x, z);
+    return water.inWater && y < water.surfaceY && y > water.bedY;
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const ring of this.slots) ring.alive = false;
-    this.wakeAge = Number.POSITIVE_INFINITY;
+    this.slots.fill(null);
     this.group.remove(this.ringMesh);
     this.ringMesh.dispose();
     this.ringGeometry.dispose();
     this.ringMaterial.dispose();
-    this.group.clear();
   }
 
-  /** First zone that claims the point wins, in registration order. */
-  private findZone(x: number, z: number): WaterZone | null {
-    for (const zone of this.zones) {
-      if (zone.contains(x, z)) return zone;
-    }
-    return null;
-  }
+  private emitRing(x: number, z: number, heading: number, strength: number, stroke: boolean): void {
+    if (this.disposed) return;
+    const water = this.sample(x, z);
+    if (!water.inWater) return;
 
-  private spawnRing(x: number, y: number, z: number, strength: number): void {
-    if (this.disposed || this.slots.length === 0) return;
-    const s = THREE.MathUtils.clamp(strength, 0.05, 1);
-
-    // Ring buffer: when the pool is full the oldest ring is recycled.
+    const normalizedStrength = THREE.MathUtils.clamp(strength, 0.05, 1);
     const index = this.cursor;
-    this.cursor = (this.cursor + 1) % this.slots.length;
-    const ring = this.slots[index];
-
-    ring.alive = true;
-    ring.age = 0;
-    ring.life = RING_LIFE;
-    ring.x = x;
-    ring.y = y;
-    ring.z = z;
-    ring.startRadius = RING_START_RADIUS;
-    ring.endRadius = RING_END_RADIUS * (0.72 + 0.28 * s);
-    ring.baseFade = RING_BASE_OPACITY * (0.28 + 0.72 * s);
-
-    this.writeInstance(index, x, y, z, RING_START_RADIUS, ring.baseFade);
+    const ring: RingSlot = {
+      age: 0,
+      life: stroke ? 1.3 : 0.86,
+      x,
+      y: water.surfaceY + SURFACE_OFFSET,
+      z,
+      heading,
+      spread: (stroke ? 1.8 : 1.24) * (0.68 + 0.32 * normalizedStrength),
+      strength: normalizedStrength,
+      stroke
+    };
+    this.slots[index] = ring;
+    this.cursor = (index + 1) % MAX_RINGS;
+    this.writeRing(index, ring, 0.12, 0);
+    this.ringMesh.visible = true;
     this.ringMesh.instanceMatrix.needsUpdate = true;
-    this.fadeAttribute.needsUpdate = true;
+    this.ringAttributes.needsUpdate = true;
   }
 
-  private retireRing(index: number): void {
-    const ring = this.slots[index];
-    ring.alive = false;
-    this.writeInstance(index, 0, 0, 0, 0, 0);
-  }
-
-  private writeInstance(
-    index: number,
-    x: number,
-    y: number,
-    z: number,
-    radius: number,
-    fade: number
-  ): void {
-    this.dummy.position.set(x, y, z);
-    this.dummy.quaternion.identity();
-    this.dummy.scale.setScalar(radius);
+  private writeRing(index: number, ring: RingSlot, radius: number, opacity: number): void {
+    this.dummy.position.set(ring.x, ring.y, ring.z);
+    this.dummy.rotation.y = ring.heading;
+    this.dummy.scale.set(radius, 1.0, ring.stroke ? radius * 1.34 : radius);
     this.dummy.updateMatrix();
     this.ringMesh.setMatrixAt(index, this.dummy.matrix);
-    this.ringFades[index] = fade;
+    this.ringAttributes.setXYZ(index, opacity, Number(ring.stroke), index * 0.73);
   }
 }
 
-export function createWaterPhysics(opts: WaterPhysicsOptions): WaterPhysics {
-  return new WaterPhysicsSystem(opts);
+export function createWaterPhysics(options: WaterPhysicsOptions): WaterPhysics {
+  return new WaterPhysicsSystem(options);
 }

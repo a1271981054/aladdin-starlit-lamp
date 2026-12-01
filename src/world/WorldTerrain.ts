@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import type { WorldPin } from './Minimap';
 import { pbr } from '../core/pbrMaterials';
-import { distanceToPath, GROVES, HARBOR_SEA, OASIS_POOL, WALKABLE_BUILDINGS } from './WorldLayout';
+import { distanceToPath, HARBOR_SEA, OASIS_POOL, WALKABLE_BUILDINGS } from './WorldLayout';
+import { getDesertGravelTexture, getOasisTurfTexture, oasisGrassCoverage } from './WorldEcology';
+
+export { createOasisVegetation, oasisGrassCoverage } from './WorldEcology';
 
 /** 420m × 420m playable world (was 240m × 240m). */
 export const WORLD_BOUND = 200;
@@ -55,7 +58,7 @@ export const CANYON_WALLS = [
 export const CANYON_ANCHOR = {
   floor: { x: -100, z: 82, y: -3.1 },
   camp: { x: -105, z: 92 },
-  barricade: { x: 46, z: -4 },
+  barricade: { x: 46, z: -13.85 },
   ambush: { x: -78, z: 62 },
   lookout: { x: -114, z: 92 }
 };
@@ -169,7 +172,7 @@ export function analyticGroundY(x: number, z: number): number {
   return y;
 }
 
-/** Continuous sand, shoreline, and canyon floor in one draw call. */
+/** Continuous terrain and its grass, shore, road and rocky soil materials in one draw call. */
 export function createFallbackTerrain(): { mesh: THREE.Mesh; getY: (x: number, z: number) => number } {
   const extent = WORLD_BOUND * 1.04;
   const divisions = 320;
@@ -178,42 +181,52 @@ export function createFallbackTerrain(): { mesh: THREE.Mesh; getY: (x: number, z
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
+  const surfaceCover = new Float32Array(pos.count * 2);
   const colSand = new THREE.Color(0xffffff);
-  const colOasis = new THREE.Color(0x6da654);
+  const colBanks = new THREE.Color(0xa4956d);
+  const colGravel = new THREE.Color(0xb3a18b);
+  const colAlluvium = new THREE.Color(0xc5aa8b);
   const colCave = new THREE.Color(0x5a6594);
   const colCanyon = new THREE.Color(0xc68b69);
   const colHarbor = new THREE.Color(0xe8d3a6);
   const colRuins = new THREE.Color(0xd8c08f);
   const colTrail = new THREE.Color(0xbc9563);
   const colPavedTrail = new THREE.Color(0xc6aa83);
-  const colGrove = new THREE.Color(0x98a867);
+  const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
     pos.setY(i, analyticGroundY(x, z));
-    const c = colSand.clone();
-    const oasisMix = 1 - smoothstep(10, 22, Math.hypot(x - 42, z - 18));
-    const caveMix = x > 60 && Math.abs(z + 16) < 16 ? smoothstep(60, 74, x) * 0.85 : 0;
+    c.copy(colSand);
+    const shoreDist = Math.hypot(x - OASIS_POOL.x, z - OASIS_POOL.z);
+    const caveMix = 0.85 * smoothstep(60, 74, x) * (1 - smoothstep(98, 108, x)) *
+      (1 - smoothstep(12, 17, Math.abs(z + 16)));
     const canyonMix = smoothstep(-58, -70, x) * smoothstep(34, 50, z) * smoothstep(140, 124, z);
     const harborMix = smoothstep(90, 108, z) * 0.7;
     const ruinsMix = 1 - smoothstep(8, 30, Math.hypot(x + 105, (z + 82) * 0.85));
-    c.lerp(colOasis, oasisMix * 0.85)
+    // Exposed stone between the western cliffs and ruins, with silt in the southern valley.
+    const gravelMask = 1 - smoothstep(28, 63, Math.hypot((x + 106) * 0.69, z + 25));
+    const siltMask = 1 - smoothstep(13, 37, Math.hypot(x * 0.68, (z - 64) * 0.65));
+    const bankMask = 1 - smoothstep(OASIS_POOL.radius - 0.2, OASIS_POOL.radius + 3.7, shoreDist);
+    const trail = 1 - smoothstep(-0.9, 1.2, distanceToPath(x, z, false));
+    const pavedTrail = 1 - smoothstep(-0.9, 1.2, distanceToPath(x, z, true));
+    c.lerp(colGravel, gravelMask * 0.76)
+      .lerp(colAlluvium, siltMask * 0.56)
+      .lerp(colBanks, bankMask * 0.92)
       .lerp(colCave, caveMix)
       .lerp(colCanyon, canyonMix * 0.9)
       .lerp(colHarbor, harborMix)
       .lerp(colRuins, ruinsMix * 0.5);
-    for (const grove of GROVES) {
-      const distance = Math.hypot(x - grove.x, z - grove.z);
-      if (distance > grove.radius + 2.6) continue;
-      c.lerp(colGrove, 0.45 * (1 - smoothstep(grove.radius * 0.45, grove.radius + 2.6, distance)));
-    }
-    c.lerp(colTrail, 0.95 * (1 - smoothstep(-0.9, 1.2, distanceToPath(x, z, false))));
-    c.lerp(colPavedTrail, 1 - smoothstep(-0.9, 1.2, distanceToPath(x, z, true)));
+    c.lerp(colTrail, 0.95 * trail);
+    c.lerp(colPavedTrail, pavedTrail);
+    surfaceCover[i * 2] = oasisGrassCoverage(x, z);
+    surfaceCover[i * 2 + 1] = gravelMask * (1 - Math.max(trail, pavedTrail));
     colors[i * 3] = c.r;
     colors[i * 3 + 1] = c.g;
     colors[i * 3 + 2] = c.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('surfaceCover', new THREE.BufferAttribute(surfaceCover, 2));
   geo.computeVertexNormals();
   // Shared CC0 sand: identical material on the fallback shell and region plates so
   // there is no visible seam, with a second high-frequency layer breaking the tiling.
@@ -223,6 +236,62 @@ export function createFallbackTerrain(): { mesh: THREE.Mesh; getY: (x: number, z
     { base: './textures/pbr/sand_diff', repeat: 400, weight: 0.42 }
   );
   sandMat.vertexColors = true;
+  if (!sandMat.userData.hasOasisTurf) {
+    // Keep the existing sand PBR maps and their detail pass. The turf has its own
+    // albedo and fades the sand's normal map away so green ground loses its dune ripples.
+    const configureSand = sandMat.onBeforeCompile.bind(sandMat);
+    const turf = getOasisTurfTexture();
+    const gravel = getDesertGravelTexture();
+    sandMat.onBeforeCompile = (shader, renderer) => {
+      configureSand(shader, renderer);
+      shader.uniforms.uOasisTurfMap = { value: turf };
+      shader.uniforms.uRockGroundMap = { value: gravel };
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>
+          attribute vec2 surfaceCover;
+          varying vec2 vSurfaceCover;
+          varying vec2 vTerrainXZ;
+        `)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          vSurfaceCover = surfaceCover;
+          vTerrainXZ = position.xz;
+        `);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>
+          uniform sampler2D uOasisTurfMap;
+          uniform sampler2D uRockGroundMap;
+          varying vec2 vSurfaceCover;
+          varying vec2 vTerrainXZ;
+        `)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          float turfWeight = smoothstep(0.04, 0.92, vSurfaceCover.x);
+          float rockWeight = smoothstep(0.12, 0.96, vSurfaceCover.y);
+          vec2 groundDx = dFdx(vTerrainXZ);
+          vec2 groundDy = dFdy(vTerrainXZ);
+          if (rockWeight > 0.001) {
+            float rockScale = 0.38;
+            vec3 rockColor = textureGrad(uRockGroundMap, vTerrainXZ * rockScale,
+              groundDx * rockScale, groundDy * rockScale).rgb;
+            diffuseColor.rgb = mix(diffuseColor.rgb, rockColor * vec3(0.78, 0.74, 0.67), rockWeight);
+          }
+          if (turfWeight > 0.001) {
+            float turfScale = 0.38;
+            vec2 turfUV = vTerrainXZ * turfScale;
+            vec3 turfColor = textureGrad(uOasisTurfMap, turfUV, groundDx * turfScale, groundDy * turfScale).rgb;
+            float patchShade = 0.96 + 0.10 * sin(turfUV.x * 1.73 + sin(turfUV.y * 0.9))
+              + 0.066 * sin(turfUV.y * 3.0 - turfUV.x * 1.4);
+            diffuseColor.rgb = mix(diffuseColor.rgb, turfColor * patchShade, turfWeight);
+          }
+        `)
+        .replace('#include <normal_fragment_maps>', `
+          vec3 terrainNormal = normal;
+          #include <normal_fragment_maps>
+          normal = normalize(mix(normal, terrainNormal, max(turfWeight * 0.92, rockWeight * 0.80)));
+        `);
+    };
+    sandMat.customProgramCacheKey = () => 'sand-turf-rock-surfaces';
+    sandMat.userData.hasOasisTurf = true;
+  }
   const mesh = new THREE.Mesh(geo, sandMat);
   mesh.receiveShadow = true;
   mesh.name = 'fallbackTerrain';
@@ -256,7 +325,6 @@ interface TerrainScenerySpec {
 }
 
 export const TERRAIN_SCENERY: TerrainScenerySpec[] = [
-  { name: 'terrain_oasis_basin', x: 61, z: 16, height: 5.0, rotY: -Math.PI / 2, sink: 0.25 },
   { name: 'terrain_dune_ridge_a', x: -119, z: -117, height: 2.8, rotY: Math.PI / 2, sink: 0.8 },
   { name: 'terrain_dune_ridge_b', x: -133, z: -108, height: 4.2, rotY: -Math.PI / 2, sink: 1.45 },
   { name: 'terrain_dune_ridge_b', x: 105, z: 69, height: 4.7, rotY: Math.PI / 2, sink: 1.65 }

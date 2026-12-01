@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import type { RigData } from './modelLoader';
 import { animateClothCape } from './cape';
 import type { AladdinMotion } from './aladdinMotion';
+import { poseBreaststrokeFallback, poseBreaststrokeRig, sampleBreaststroke } from './breaststroke';
 
 export type AnimState =
   | 'idle'
@@ -50,6 +51,9 @@ export interface AnimateOptions {
   dt?: number;
   sitting?: boolean;
   flying?: boolean;
+  swimPropelling?: boolean;
+  swimSubmersion?: number;
+  onSwimStroke?: () => void;
   onFootstep?: () => void;
 }
 
@@ -62,6 +66,8 @@ interface AnimMemory {
   lastSinSign: number;
   lastState: AnimState;
   stopLeadSide: number;
+  swimPhase: number;
+  swimPropelling: boolean;
   activeAction?: THREE.AnimationAction | null;
 }
 
@@ -142,7 +148,9 @@ function getAnimMemory(group: THREE.Group): AnimMemory {
       lookYaw: 0,
       lastSinSign: 1,
       lastState: 'idle',
-      stopLeadSide: 1
+      stopLeadSide: 1,
+      swimPhase: 0,
+      swimPropelling: false
     };
     group.userData.animMem = mem;
   }
@@ -309,12 +317,21 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
       ? 'walk'
       : 'idle');
   const mem = getAnimMemory(group);
+  const leavingSwim = mem.lastState === 'swim' && state !== 'swim';
+  let swimPose: ReturnType<typeof sampleBreaststroke> | undefined;
   if (state === 'swim') {
-    if (mem.lastState !== 'swim') mem.cyclePhase = 0;
-    const cadence = THREE.MathUtils.lerp(2.7, 5.2, Math.min(1, speed / 2.1));
-    mem.cyclePhase = (mem.cyclePhase + dt * cadence) % (Math.PI * 2);
+    const propelling = opts.swimPropelling ?? (!opts.stopping && speed > 0.16);
+    if (propelling) {
+      if (!mem.swimPropelling || mem.lastState !== 'swim') mem.swimPhase = 0.14;
+      const from = mem.swimPhase;
+      const cadence = THREE.MathUtils.lerp(0.83, 1.09, Math.min(1, speed / 2.1));
+      const to = from + dt * cadence;
+      mem.swimPhase = to % 1;
+      if (from < 0.47 && to >= 0.47) opts.onSwimStroke?.();
+    }
+    mem.swimPropelling = propelling;
+    swimPose = sampleBreaststroke(mem.swimPhase, propelling, opts.swimSubmersion ?? 0);
   }
-  const stroke = state === 'swim' ? Math.sin(mem.cyclePhase) : 0;
   if (state === 'stop' && mem.lastState !== 'stop') {
     mem.stopLeadSide = Math.sin(mem.cyclePhase) >= 0 ? 1 : -1;
   }
@@ -337,7 +354,7 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
   // Automatic drop-in Auto-Rig Pro / Blender .glb embedded AnimationClip playback via THREE.AnimationMixer
   const mixer = group.userData.mixer as THREE.AnimationMixer | undefined;
   const actions = group.userData.actions as Record<string, THREE.AnimationAction> | undefined;
-  if (mixer && actions) {
+  if (mixer && actions && !(swimPose && group.userData.isRigged)) {
     const matched = findMatchingClipAction(actions, state);
     if (matched) {
       if (mem.activeAction && mem.activeAction !== matched) {
@@ -380,30 +397,14 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
 
     resetNeutralBones(rig, blend);
 
-    if (state === 'swim') {
-      const moving = speed > 0.25;
-      const sweep = (stroke + 1) * 0.5;
-      const kick = (1 + Math.cos(mem.cyclePhase)) * 0.5;
-      const shoulderPitch = moving ? -0.85 - sweep * 1.35 : -0.92 - sweep * 0.45;
-      const shoulderSpread = moving ? 0.3 + (1 - sweep) * 0.9 : 0.7 + sweep * 0.24;
+    if (swimPose) {
+      const { from, to, mix } = swimPose;
       inner.position.y = baseY;
       inner.rotation.x = 0;
       inner.rotation.z = 0;
-      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: -0.13 - stroke * 0.05 }], blend);
-      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: -0.27 - stroke * 0.06 }], blend);
-      for (const [side, sign] of [['L', -1], ['R', 1]] as const) {
-        setBonePose(group, rig, `${side}_Upperarm`, [
-          { axis: [1, 0, 0], angle: shoulderPitch },
-          { axis: [0, 0, 1], angle: sign * shoulderSpread }
-        ], blend);
-        setBonePose(group, rig, `${side}_Forearm`, [{ axis: [1, 0, 0], angle: -0.24 - (1 - sweep) * 0.88 }], blend);
-        setBonePose(group, rig, `${side}_Thigh`, [
-          { axis: [1, 0, 0], angle: -0.08 - kick * 0.42 },
-          { axis: [0, 0, 1], angle: sign * (0.08 + kick * 0.28) }
-        ], blend);
-        setBonePose(group, rig, `${side}_Calf`, [{ axis: [1, 0, 0], angle: 0.1 + kick * 0.94 }], blend);
-        setBonePose(group, rig, `${side}_Foot`, [{ axis: [1, 0, 0], angle: -0.22 - kick * 0.12 }], blend);
-      }
+      setBonePose(group, rig, 'Spine01', [{ axis: [1, 0, 0], angle: lerp(from.chestPitch, to.chestPitch, mix) }], blend);
+      setBonePose(group, rig, 'Head', [{ axis: [1, 0, 0], angle: lerp(from.headPitch, to.headPitch, mix) }], blend);
+      poseBreaststrokeRig(group, rig, swimPose, blend);
     } else if (state === 'sit') {
       const breath = Math.sin(elapsed * 2.0) * 0.025;
       if (flying) {
@@ -1511,12 +1512,15 @@ export function animateCharacter(group: THREE.Group, opts: AnimateOptions): void
   const limbs = group.userData.limbs as Record<string, THREE.Object3D | undefined> | undefined;
   if (!limbs) return;
 
-  if (state === 'swim') {
-    if (limbs.leftLeg) limbs.leftLeg.rotation.x = -0.25 + stroke * 0.19;
-    if (limbs.rightLeg) limbs.rightLeg.rotation.x = -0.25 + stroke * 0.19;
-    if (limbs.leftArm) limbs.leftArm.rotation.x = -1.35 - stroke * 0.63;
-    if (limbs.rightArm) limbs.rightArm.rotation.x = -1.35 - stroke * 0.63;
+  if (swimPose) {
+    poseBreaststrokeFallback(limbs, swimPose, blend);
     return;
+  }
+  if (leavingSwim) {
+    limbs.leftLeg?.rotation.set(0, 0, 0);
+    limbs.rightLeg?.rotation.set(0, 0, 0);
+    limbs.leftArm?.rotation.set(0, 0, 0.14);
+    limbs.rightArm?.rotation.set(0, 0, -0.14);
   }
 
   if (state === 'sit') {

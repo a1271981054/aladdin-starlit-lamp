@@ -6,7 +6,7 @@
  * after the player is already walking around. This module downloads and parses
  * everything up front so the loading screen - not gameplay - pays that cost:
  *
- *  - GLBs are `fetch`ed as a stream so the progress bar reports real bytes,
+ *  - GLBs are `fetch`ed as a stream so the loading screen reports real bytes,
  *    parsed exactly once with `GLTFLoader.parseAsync` (no second download), and
  *    seeded into `modelLoader`'s shared scene cache, so `createOpenWorld` later
  *    clones them instead of re-fetching/re-parsing.

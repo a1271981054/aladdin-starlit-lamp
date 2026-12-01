@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createSoftGlowTexture } from '../core/textures';
+import { createBasinWaterMesh, type BasinWaterKind } from './WaterSurface';
 
 export type TimeMood = 'dusk' | 'night' | 'dawn';
 
@@ -192,7 +193,6 @@ interface RealisticWaterUniforms {
   uSunColor: { value: THREE.Color };
   uZenith: { value: THREE.Color };
   uHorizon: { value: THREE.Color };
-  uSkyTint: { value: THREE.Color };
 }
 
 interface FountainSplashSystem {
@@ -518,132 +518,15 @@ export class SkyAndAtmosphere {
       uSunDir: { value: this.curSunDir.clone() },
       uSunColor: { value: this.curSunColor.clone() },
       uZenith: { value: this.curZenith.clone() },
-      uHorizon: { value: this.curHorizon.clone() },
-      uSkyTint: { value: this.curHorizon.clone() }
+      uHorizon: { value: this.curHorizon.clone() }
     };
     this.waterUniformsList.push(u);
     return u;
   }
 
-  /**
-   * Builds a sculpted desert oasis lake with a sunken sandy basin floor,
-   * multi-octave analytical Gerstner wave normals, Schlick Fresnel sky reflection,
-   * crisp sun/moon specular sparkles, animated underwater caustics, and organic shoreline foam.
-   */
-  createOasisWaterSystem(radius = 10.6): THREE.Group {
+  createOasisWaterSystem(radius = 10.6, kind: BasinWaterKind = 'oasis', depth = 1.15): THREE.Group {
     const group = new THREE.Group();
-    // The world terrain supplies the lakebed used by both rendering and physics.
-    const uniforms = {
-      ...this.makeWaterUniforms(),
-      uRadius: { value: radius },
-      // Metres of water that read as "fully deep"; the basin sinks ~1.15 m at its centre.
-      uDepthScale: { value: 1.15 }
-    };
-
-    const surfGeo = new THREE.PlaneGeometry(radius * 2.0, radius * 2.0, 52, 52);
-    surfGeo.rotateX(-Math.PI / 2);
-    const surfMat = new THREE.ShaderMaterial({
-      uniforms,
-      transparent: true,
-      depthWrite: false,
-      vertexShader: /* glsl */ `
-        varying vec3 vWorldPos;
-        varying vec2 vLocalXZ;
-        uniform float uTime;
-        uniform float uRadius;
-        void main() {
-          vec3 p = position;
-          float rNorm = clamp(length(p.xz) / uRadius, 0.0, 1.0);
-          float damp = 1.0 - smoothstep(0.68, 0.98, rNorm);
-          float w1 = sin(p.x * 1.15 + uTime * 2.1) * cos(p.z * 0.95 - uTime * 1.6);
-          float w2 = sin((p.x * 0.7 - p.z * 1.3) * 1.6 + uTime * 2.8);
-          p.y += (w1 * 0.028 + w2 * 0.018) * damp;
-          vLocalXZ = p.xz;
-          vec4 wp = modelMatrix * vec4(p, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        varying vec3 vWorldPos;
-        varying vec2 vLocalXZ;
-        uniform float uTime;
-        uniform float uRadius;
-        uniform float uDepthScale;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uZenith;
-        uniform vec3 uHorizon;
-
-        float waveHeight(vec2 p) {
-          float h = 0.0;
-          h += sin(p.x * 2.4 + uTime * 1.9 + cos(p.y * 1.3)) * 0.045;
-          h += cos(p.y * 3.1 - uTime * 2.3 + sin(p.x * 1.7)) * 0.036;
-          h += sin((p.x + p.y) * 5.2 - uTime * 3.1) * 0.022;
-          h += cos((p.x - p.y) * 7.8 + uTime * 3.9) * 0.014;
-          return h;
-        }
-
-        void main() {
-          float r = length(vLocalXZ);
-          float rNorm = r / uRadius;
-          if (rNorm > 1.0) discard;
-
-          // Organic shoreline wobble using polar angle
-          float ang = atan(vLocalXZ.y, vLocalXZ.x);
-          float edgeWobble = 0.965 + 0.03 * sin(ang * 5.0 + 0.7) + 0.015 * cos(ang * 9.0 - uTime * 0.6);
-          if (rNorm > edgeWobble) discard;
-
-          float eps = 0.06;
-          float hC = waveHeight(vLocalXZ);
-          float hX = waveHeight(vLocalXZ + vec2(eps, 0.0));
-          float hZ = waveHeight(vLocalXZ + vec2(0.0, eps));
-          vec3 N = normalize(vec3(-(hX - hC) / eps * 1.85, 1.0, -(hZ - hC) / eps * 1.85));
-
-          vec3 V = normalize(cameraPosition - vWorldPos);
-          vec3 R = reflect(-V, N);
-          float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-
-          vec3 skyRefl = mix(uHorizon * 0.85, uZenith, clamp(R.y * 1.35 + 0.15, 0.0, 1.0));
-
-          float depthFactor = clamp(1.0 - rNorm / edgeWobble, 0.0, 1.0);
-          // Local water depth from the bowl profile: the bed sinks 1.15 m toward the
-          // centre, so depth ~ (1 - rNorm^2) * 1.15. uDepthScale maps metres of water
-          // onto the shallow -> deep ramp (pale turquoise #8fe3d6 -> deep teal #0b4a63).
-          float basinDepth = (1.0 - rNorm * rNorm) * 1.15;
-          float depthNorm = clamp(basinDepth / max(uDepthScale, 0.001), 0.0, 1.0);
-          vec3 shallowCol = vec3(0.561, 0.890, 0.839);
-          vec3 deepCol = vec3(0.043, 0.290, 0.388);
-          vec3 waterBody = mix(shallowCol, deepCol, smoothstep(0.03, 1.0, depthNorm));
-
-          // Animated dual underwater caustics in shallow margin
-          vec2 cUv = vLocalXZ * 1.55;
-          float c1 = sin(cUv.x * 2.2 + uTime * 1.8) * cos(cUv.y * 2.4 - uTime * 1.4);
-          float c2 = sin((cUv.x - cUv.y) * 2.8 + uTime * 2.1);
-          float caustic = smoothstep(0.45, 0.95, abs(c1 + c2) * 0.5) * (1.0 - depthFactor * 0.52);
-          waterBody += vec3(0.18, 0.64, 0.62) * caustic * 0.45;
-
-          // Sun / Moon directional specular sparkles
-          vec3 sDir = normalize(uSunDir);
-          float specSharp = pow(max(dot(R, sDir), 0.0), 150.0);
-          float specBroad = pow(max(dot(R, sDir), 0.0), 26.0);
-          vec3 specular = uSunColor * (specSharp * 1.85 + specBroad * 0.22);
-
-          // Shoreline foam ring
-          float shoreWave = sin(r * 5.0 - uTime * 2.8 + sin(ang * 6.0) * 0.8);
-          float foamBand = smoothstep(edgeWobble - 0.14, edgeWobble - 0.03, rNorm);
-          float foam = foamBand * smoothstep(0.1, 0.78, shoreWave * 0.5 + 0.5) * 0.65;
-
-          vec3 col = mix(waterBody, skyRefl, fresnel * 0.42) + specular + vec3(0.92, 0.98, 1.0) * foam;
-          float shoreFade = 1.0 - smoothstep(edgeWobble - 0.12, edgeWobble, rNorm);
-          float alpha = mix(0.48, 0.92, depthFactor) * shoreFade;
-          gl_FragColor = vec4(col, clamp(alpha + foam * 0.25 * shoreFade, 0.0, 0.96));
-        }
-      `
-    });
-    const surfMesh = new THREE.Mesh(surfGeo, surfMat);
-    surfMesh.position.y = 0.02;
-    group.add(surfMesh);
+    group.add(createBasinWaterMesh(radius, kind, depth, { ...this.makeWaterUniforms() }));
     return group;
   }
 
@@ -694,41 +577,51 @@ export class SkyAndAtmosphere {
 
           void main() {
             float d = length(vXZ);
+            float footprint = max(length(dFdx(vXZ)), length(dFdy(vXZ)));
             if (d > uRadius) discard;
             float radialNorm = d / max(uRadius, 0.01);
-            float ang = atan(vXZ.y, vXZ.x);
-            float ripple = sin(d * 13.0 - uTime * 6.8 + sin(ang * 4.0) * 0.6) * 0.5 + 0.5;
-            float impactFoam = 0.0;
+            vec2 impactOffset = vXZ;
             if (uImpacts > 0.75) {
-              // 8 jet impact points around r=1.42
-              float minD = 9.0;
+              float closestSq = 9.0;
               for (int k = 0; k < 8; k++) {
                 float a = float(k) * 0.78539816;
-                vec2 pt = vec2(cos(a), sin(a)) * 1.42;
-                minD = min(minD, length(vXZ - pt));
+                vec2 offset = vXZ - vec2(cos(a), sin(a)) * 1.42;
+                float distSq = dot(offset, offset);
+                if (distSq < closestSq) {
+                  closestSq = distSq;
+                  impactOffset = offset;
+                }
               }
-              float ring = sin(minD * 22.0 - uTime * 11.0) * 0.5 + 0.5;
-              impactFoam = smoothstep(0.55, 0.96, ring) * smoothstep(0.52, 0.0, minD);
-              // Curtain splash ring at r=0.86
-              float dCurtain = abs(d - 0.86);
-              impactFoam += smoothstep(0.18, 0.0, dCurtain) * (0.35 + 0.35 * sin(ang * 12.0 - uTime * 8.0));
-            } else {
-              float centerBoil = smoothstep(0.42, 0.0, d) * (0.45 + 0.4 * sin(d * 20.0 - uTime * 10.0));
-              impactFoam = centerBoil;
             }
+            float distanceToImpact = length(impactOffset);
+            float pulse = distanceToImpact * 22.0 - uTime * 11.0;
+            float nearImpact = exp(-distanceToImpact * 4.7);
+            float detail = 1.0 - smoothstep(0.045, 0.24, footprint);
+            vec2 radial = impactOffset / max(distanceToImpact, 0.03);
+            vec2 slope = radial * cos(pulse) * nearImpact * 0.29 * detail;
+            float drift = sin(dot(vXZ, vec2(6.2, 3.1)) - uTime * 4.5 + sin(vXZ.y * 6.0));
+            slope += vec2(0.062, -0.048) * drift * detail;
+            float breakup = 0.5 + 0.5 * sin(dot(vXZ, vec2(19.6, 11.9)) + uTime * 4.2);
+            float impactFoam = smoothstep(0.23, 0.90, sin(pulse)) * nearImpact * (0.18 + 0.58 * breakup) * detail;
+            if (uImpacts > 0.75) {
+              float curtain = 1.0 - smoothstep(0.02, 0.14, abs(d - 0.86));
+              impactFoam += curtain * (0.09 + 0.19 * breakup) * detail;
+            }
+
             vec3 V = normalize(cameraPosition - vWorldPos);
-            vec3 N = normalize(vec3(
-              cos(vXZ.x * 11.0 + uTime * 4.8) * 0.16 + sin(d * 16.0 - uTime * 7.0) * (vXZ.x / max(d, 0.02)) * 0.1,
-              1.0,
-              sin(vXZ.y * 11.0 - uTime * 4.6) * 0.16 + sin(d * 16.0 - uTime * 7.0) * (vXZ.y / max(d, 0.02)) * 0.1
-            ));
-            float fresnel = 0.12 + 0.88 * pow(1.0 - max(dot(N, V), 0.0), 3.4);
-            vec3 skyRefl = mix(uHorizon, uZenith, clamp(reflect(-V, N).y + 0.18, 0.0, 1.0));
-            float spec = pow(max(dot(reflect(-V, N), normalize(uSunDir)), 0.0), 88.0);
-            vec3 deepCol = mix(vec3(0.03, 0.30, 0.44), vec3(0.14, 0.62, 0.72), ripple * 0.4 + 0.25);
-            vec3 col = mix(deepCol, skyRefl, fresnel * 0.72) + uSunColor * spec * 1.45 + vec3(0.92, 0.98, 1.0) * clamp(impactFoam, 0.0, 1.0) * 0.88;
-            float alpha = mix(0.68, 0.88, fresnel * 0.5 + clamp(impactFoam, 0.0, 0.6) * 0.5 + radialNorm * 0.15);
-            gl_FragColor = vec4(col, alpha);
+            vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
+            vec3 reflected = reflect(-V, N);
+            float fresnel = 0.035 + 0.965 * pow(1.0 - max(dot(N, V), 0.0), 4.5);
+            vec3 skyRefl = mix(uHorizon, uZenith, clamp(reflected.y + 0.18, 0.0, 1.0));
+            float spec = pow(max(dot(reflected, normalize(uSunDir)), 0.0), 94.0);
+            float daylight = smoothstep(0.048, 0.42, dot(uHorizon, vec3(0.21, 0.72, 0.07)));
+            vec3 body = mix(vec3(0.023, 0.11, 0.13), vec3(0.055, 0.29, 0.31), daylight);
+            vec3 col = mix(body, skyRefl, fresnel * 0.75) + uSunColor * spec * 0.9;
+            col = mix(col, vec3(0.58, 0.77, 0.72), clamp(impactFoam, 0.0, 0.6));
+            float alpha = 0.54 + fresnel * 0.21 + impactFoam * 0.13;
+            gl_FragColor = vec4(col, alpha * (1.0 - smoothstep(0.99, 1.0, radialNorm)));
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
           }
         `
       });
@@ -1104,7 +997,6 @@ export class SkyAndAtmosphere {
       wu.uSunColor.value.copy(this.curSunColor);
       wu.uZenith.value.copy(this.curZenith);
       wu.uHorizon.value.copy(this.curHorizon);
-      wu.uSkyTint.value.copy(this.curHorizon);
     }
     for (const su of this.streamUniformsList) {
       su.uTime.value = elapsed;

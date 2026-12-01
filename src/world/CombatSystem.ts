@@ -22,13 +22,14 @@ export interface BanditHudGuidance {
 
 export interface CombatCallbacks {
   getWorldGroundY: (x: number, z: number) => number;
+  canEnemyWalkAt: (x: number, z: number) => boolean;
   physicsWorld: PhysicsWorld;
   audio: ProceduralAudio;
   skyAtmo: SkyAndAtmosphere;
   showSubtitle: (text: string, durationMs?: number) => void;
   grantReward: (gold: number, exp: number) => void;
   onPlayerHurtUI: () => void;
-  onPlayerDefeated: () => void;
+  onPlayerDefeated: (cause: 'combat' | 'drowning') => void;
   onEnemyDefeated: (archetype: EnemyArchetype) => void;
 }
 
@@ -394,9 +395,10 @@ export class CombatSystem {
       this.magicFocus.parent?.remove(this.magicFocus);
       this.attachHandGear();
     }
-    const showAttackGear = this.attackTimer > 0 || this.comboWindowTimer > 0;
+    const outOfWater = !this.aladdin.userData.swimming;
+    const showAttackGear = outOfWater && (this.attackTimer > 0 || this.comboWindowTimer > 0);
     this.scimitarMesh.visible = this.mode === 'scimitar' && showAttackGear;
-    this.magicFocus.visible = this.mode === 'magic' && this.attackTimer > 0 && !this.attackVfxTriggered;
+    this.magicFocus.visible = outOfWater && this.mode === 'magic' && this.attackTimer > 0 && !this.attackVfxTriggered;
     const motion = this.aladdin.userData.heroMotion as AladdinMotion | undefined;
     motion?.setGripping(this.scimitarAttached && this.scimitarMesh.visible);
   }
@@ -510,13 +512,7 @@ export class CombatSystem {
     this.attackVfxTriggered = false;
     this.currentSwingState = null;
     this.syncHandGearVisibility();
-    const labels: Record<CombatMode, string> = {
-      scimitar: '⚔ 切换战斗流派：【皇家弯刀三连斩】',
-      unarmed: '👊 切换战斗流派：【疾风赤手格斗】',
-      magic: '✦ 切换战斗流派：【星夜奥术秘法】'
-    };
     this.cb.audio.playChime(1.6 + nextIdx * 0.4);
-    this.cb.showSubtitle(labels[this.mode], 2000);
     return this.mode;
   }
 
@@ -1462,7 +1458,12 @@ export class CombatSystem {
     }));
   }
 
-  public update(dt: number, elapsed: number, combatSuppressed: boolean): void {
+  public update(
+    dt: number,
+    elapsed: number,
+    combatSuppressed: boolean,
+    recovery: 'normal' | 'fountain' | 'blocked' = 'normal'
+  ): void {
     this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     this.hurtTimer = Math.max(0, this.hurtTimer - dt);
     this.comboWindowTimer = Math.max(0, this.comboWindowTimer - dt);
@@ -1778,11 +1779,18 @@ export class CombatSystem {
         }
       }
 
+      const previousX = e.group.position.x;
+      const previousZ = e.group.position.z;
       e.group.position.x += e.vx * dt;
       e.group.position.z += e.vz * dt;
       e.vx *= Math.exp(-4 * dt);
       e.vz *= Math.exp(-4 * dt);
       resolveHorizontalCollisions(e.group.position, 0.5, this.cb.physicsWorld, false);
+      if (!this.cb.canEnemyWalkAt(e.group.position.x, e.group.position.z)) {
+        e.group.position.x = previousX;
+        e.group.position.z = previousZ;
+        e.vx = e.vz = 0;
+      }
       e.group.position.y = this.cb.getWorldGroundY(e.group.position.x, e.group.position.z);
 
       const moveSpd = Math.hypot(e.vx, e.vz);
@@ -1826,18 +1834,23 @@ export class CombatSystem {
     this.inActiveFight = inActiveFight;
     this.justDefeatedPlayer = false;
 
-    if (inActiveFight) {
+    if (inActiveFight || recovery === 'blocked') {
       this.outOfCombatTimer = 0;
     } else {
       this.outOfCombatTimer += dt;
-      if (this.outOfCombatTimer > 4.5 && this.playerHp < this.playerMaxHp) {
-        this.playerHp = Math.min(this.playerMaxHp, this.playerHp + 9 * dt);
+      if (this.outOfCombatTimer > 7 && this.playerHp < this.playerMaxHp) {
+        const rate = recovery === 'fountain' ? 5 : 3;
+        this.playerHp = Math.min(this.playerMaxHp, this.playerHp + rate * dt);
       }
     }
   }
 
-  private damagePlayer(dmg: number): void {
-    if (this.invulnTimer > 0) return;
+  public takeDrowningDamage(): boolean {
+    return this.damagePlayer(10, 'drowning');
+  }
+
+  private damagePlayer(dmg: number, cause: 'combat' | 'drowning' = 'combat'): boolean {
+    if (this.invulnTimer > 0) return false;
     this.playerHp = Math.max(0, this.playerHp - dmg);
     this.invulnTimer = 0.78;
     this.hurtTimer = 0.25;
@@ -1850,7 +1863,9 @@ export class CombatSystem {
       this.activeFeedbackStage = 'none';
       this.feedbackTimer = 0;
       this.playerHp = this.playerMaxHp;
-      this.cb.onPlayerDefeated();
+      this.cb.onPlayerDefeated(cause);
+      return true;
     }
+    return false;
   }
 }

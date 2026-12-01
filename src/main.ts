@@ -23,6 +23,7 @@ import {
   type WishCardOption
 } from './core/types';
 import { WorldMapRenderer, type MinimapState } from './world/Minimap';
+import { bindAtlasGestures } from './world/AtlasGestures';
 import { createOpenWorld, WORLD_PINS } from './world/OpenWorld';
 import type { WorldPostProcessing } from './world/WorldPostProcessing';
 import { setupIntroSplash } from './intro';
@@ -72,19 +73,13 @@ const audio = new ProceduralAudio();
 const titleScreen = document.getElementById('title-screen')!;
 const btnContinueSave = document.getElementById('btn-continue-save')!;
 const loadingScreen = document.getElementById('loading-screen')!;
-const loadingBg = document.getElementById('loading-bg')!;
 const loadingTag = document.getElementById('loading-chapter-tag')!;
 const loadingTitle = document.getElementById('loading-title')!;
-const loadingQuote = document.getElementById('loading-quote')!;
-const loadingBar = document.getElementById('loading-bar')!;
-const loadingLampThumb = document.getElementById('loading-lamp-thumb') as HTMLImageElement;
+const loadingArt = document.getElementById('loading-art')!;
 const loadingPercent = document.getElementById('loading-percent')!;
+const loadingValue = document.getElementById('loading-value')!;
+const loadingDownload = document.getElementById('loading-download')!;
 const btnLoadingHome = document.getElementById('btn-loading-home')!;
-const assetLoadingScreen = document.getElementById('asset-loading-screen')!;
-const assetLoadingBar = document.getElementById('asset-loading-bar')!;
-const assetLoadingLampThumb = document.getElementById('asset-loading-lamp-thumb') as HTMLImageElement;
-const assetLoadingPercent = document.getElementById('asset-loading-percent')!;
-const assetLoadingDetail = document.getElementById('asset-loading-detail')!;
 
 const hud = document.getElementById('hud')!;
 const hudQuestCard = document.getElementById('hud-quest-card')!;
@@ -137,6 +132,7 @@ const touchJoystick = document.getElementById('touch-joystick')!;
 const joyKnob = document.getElementById('joy-knob') as HTMLImageElement;
 const damageFlash = document.getElementById('damage-flash')!;
 const hudHpFill = document.getElementById('hud-hp-fill')!;
+const hudStamina = document.getElementById('hud-stamina')!;
 const hudHpText = document.getElementById('hud-hp-text')!;
 const hudBossBar = document.getElementById('hud-boss-bar')!;
 const hudBossName = document.getElementById('hud-boss-name')!;
@@ -171,8 +167,6 @@ const btnCloseQb = document.getElementById('btn-close-qb')!;
 const mapModal = document.getElementById('map-modal')!;
 const btnCloseMap = document.getElementById('btn-close-map')!;
 const fastTravelList = document.getElementById('fast-travel-list')!;
-const mapStatShards = document.getElementById('map-stat-shards')!;
-const mapStatZone = document.getElementById('map-stat-zone')!;
 const miniCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
 const fullCanvas = document.getElementById('fullmap-canvas') as HTMLCanvasElement;
 const mapRenderer = new WorldMapRenderer(miniCanvas, fullCanvas);
@@ -240,6 +234,7 @@ let loadToken = 0;
 let lastClockPhase: 'day' | 'night' = 'day';
 let portraitPromptDismissed = false;
 let hoveredMapPinId: string | null = null;
+let atlasOpener: HTMLElement | null = null;
 let sundialCloseHandler: (() => void) | null = null;
 let fateTreeCloseHandler: (() => void) | null = null;
 let galleryCloseHandler: (() => void) | null = null;
@@ -668,6 +663,11 @@ const ui: GameUI = {
     hudHpFill.style.width = `${hpPct.toFixed(1)}%`;
     hudHpText.textContent = `${inv.hp}/${inv.maxHp}`;
     hudHpFill.classList.toggle('low', hpPct < 35);
+    const staminaPct = String(Math.round(inv.stamina * 100));
+    if (hudStamina.getAttribute('aria-valuenow') !== staminaPct) {
+      hudStamina.setAttribute('aria-valuenow', staminaPct);
+      hudStamina.style.setProperty('--stamina-remaining', `${staminaPct}%`);
+    }
 
     if (inv.activeBoss) {
       hudBossBar.classList.remove('hidden');
@@ -697,9 +697,11 @@ const ui: GameUI = {
 
     const modeNames = { scimitar: '弯刀', unarmed: '拳脚', magic: '秘法' };
     const modeIcons = { scimitar: './ui/btn_sword.png', unarmed: './ui/btn_fist.png', magic: './ui/btn_magic.png' };
-    combatModeBadge.textContent = modeNames[inv.combatMode];
-    weaponIcon.src = modeIcons[inv.combatMode];
-    touchActions.dataset.combatMode = inv.combatMode;
+    if (touchActions.dataset.combatMode !== inv.combatMode) {
+      combatModeBadge.textContent = modeNames[inv.combatMode];
+      weaponIcon.src = modeIcons[inv.combatMode];
+      touchActions.dataset.combatMode = inv.combatMode;
+    }
     for (const { slot, button, label, count } of skillButtons) {
       const skill = COMBAT_SKILLS[inv.combatMode][slot];
       const remaining = Math.max(0, inv.skillCooldowns?.[slot] ?? 0);
@@ -723,8 +725,8 @@ const ui: GameUI = {
     lastMapState = mapState;
     mapRenderer.renderMinimap(mapState);
     if (!mapModal.classList.contains('hidden')) {
-      mapRenderer.renderFullMap(mapState, hoveredMapPinId);
-      updateWorldMapMeta();
+      drawWorldMap();
+      syncCurrentTravelPoint();
     }
   },
   captureScreenshot: captureCanvasDataUrl,
@@ -772,11 +774,17 @@ function isAnyNewUiModalOpen(): boolean {
   );
 }
 
+let loadingProgress = 0;
+
 function setProgress(pct: number, stageText = '正在构建阿格拉巴全境'): void {
-  const v = Math.max(0, Math.min(100, Math.round(pct)));
-  loadingBar.style.width = `${v}%`;
-  loadingLampThumb.style.left = `${v}%`;
-  loadingPercent.textContent = `${stageText} · ${v}%`;
+  loadingProgress = Math.max(loadingProgress, Math.min(100, Math.round(pct)));
+  const ratio = loadingProgress / 100;
+  loadingArt.style.setProperty('--smoke-end', `${ratio * 112}%`);
+  loadingArt.style.setProperty('--genie-opacity', String(0.06 + 0.94 * ratio ** 1.8));
+  loadingArt.style.setProperty('--genie-blur', `${(1 - ratio) * 8}px`);
+  loadingArt.setAttribute('aria-valuenow', String(loadingProgress));
+  loadingValue.textContent = `${loadingProgress}%`;
+  if (loadingPercent.textContent !== stageText) loadingPercent.textContent = stageText;
 }
 
 interface PreloadWindow extends Window {
@@ -785,6 +793,7 @@ interface PreloadWindow extends Window {
 
 /** Hard ceiling for the asset stage: on a very slow link we fail open. */
 const PRELOAD_WATCHDOG_MS = 60000;
+const ASSET_PROGRESS_END = 70;
 
 let assetPreloadPromise: Promise<boolean> | null = null;
 
@@ -797,15 +806,11 @@ function formatMegabytes(bytes: number): string {
 }
 
 function updateAssetLoadingProgress(progress: PreloadProgress): void {
-  const v = Math.max(0, Math.min(100, Math.round(progress.percent)));
-  assetLoadingBar.style.width = `${v}%`;
-  assetLoadingLampThumb.style.left = `${v}%`;
-  assetLoadingPercent.textContent = `${progress.label} · ${v}%`;
-  const bytes =
-    progress.total > 0
-      ? `${formatMegabytes(progress.loaded)} / ${formatMegabytes(progress.total)}`
-      : formatMegabytes(progress.loaded);
-  assetLoadingDetail.textContent = bytes;
+  if (loadingScreen.classList.contains('hidden')) return;
+  setProgress(progress.percent * (ASSET_PROGRESS_END - 1) / 100, progress.label);
+  loadingDownload.textContent = progress.total > 0
+    ? `${formatMegabytes(progress.loaded)} / ${formatMegabytes(progress.total)}`
+    : formatMegabytes(progress.loaded);
 }
 
 /**
@@ -819,12 +824,6 @@ function preloadAssetsOnce(): Promise<boolean> {
   if (isAssetPreloadSkipped()) return Promise.resolve(false);
   if (assetPreloadPromise) return assetPreloadPromise;
 
-  assetLoadingScreen.classList.remove('hidden');
-  assetLoadingBar.style.width = '0%';
-  assetLoadingLampThumb.style.left = '0%';
-  assetLoadingPercent.textContent = '正在预载千夜资源 · 0%';
-  assetLoadingDetail.textContent = `模型 0/${ENTRY_MODEL_NAMES.length} · 贴图 0/${ALL_TEXTURE_URLS.length}`;
-
   const abort = new AbortController();
   const watchdog = window.setTimeout(() => {
     abort.abort(new Error(`资源预载超过 ${PRELOAD_WATCHDOG_MS / 1000}s，回退到按需加载`));
@@ -837,11 +836,6 @@ function preloadAssetsOnce(): Promise<boolean> {
     onProgress: updateAssetLoadingProgress
   })
     .then((result) => {
-      const imageFailures = result.failures.filter((failure) => failure.kind === 'image').length;
-      assetLoadingBar.style.width = '100%';
-      assetLoadingLampThumb.style.left = '100%';
-      assetLoadingPercent.textContent = '资源就绪 · 100%';
-      assetLoadingDetail.textContent = `${result.models.size} 个模型 · ${ALL_TEXTURE_URLS.length - imageFailures} 张贴图 · ${formatMegabytes(result.bytesDownloaded)} · ${(result.durationMs / 1000).toFixed(1)}s`;
       console.info('[preload] 资源预载完成', {
         models: result.models.size,
         bytes: result.bytesDownloaded,
@@ -859,18 +853,19 @@ function preloadAssetsOnce(): Promise<boolean> {
     .catch((error: unknown) => {
       // Fail-open: even a catastrophic preload error must not block the game.
       console.warn('[preload] 资源预载异常，回退到按需加载', error);
-      assetLoadingBar.style.width = '100%';
-      assetLoadingLampThumb.style.left = '100%';
-      assetLoadingPercent.textContent = '资源预载未完成 · 直接进入场景';
       return false;
     })
     .finally(() => {
       window.clearTimeout(watchdog);
-      // Keep the completed rail readable for a beat, then reveal world build.
-      window.setTimeout(() => assetLoadingScreen.classList.add('hidden'), 280);
     });
 
   return assetPreloadPromise;
+}
+
+function drawWorldMap(): void {
+  if (lastMapState && !mapModal.classList.contains('hidden')) {
+    mapRenderer.renderFullMap(lastMapState, hoveredMapPinId);
+  }
 }
 
 function setMapHoverPin(pinId: string | null): void {
@@ -879,46 +874,42 @@ function setMapHoverPin(pinId: string | null): void {
   for (const card of fastTravelList.querySelectorAll<HTMLButtonElement>('.ft-btn')) {
     card.classList.toggle('is-hovered', card.dataset.pinId === pinId);
   }
-  if (lastMapState && !mapModal.classList.contains('hidden')) {
-    mapRenderer.renderFullMap(lastMapState, hoveredMapPinId);
-  }
+  drawWorldMap();
 }
 
-function updateWorldMapMeta(): void {
+function syncCurrentTravelPoint(): void {
   if (!lastMapState) return;
-  const collected = lastMapState.shards.filter((s) => s.collected).length;
-  const total = lastMapState.shards.length || 12;
-  mapStatShards.textContent = `${collected}/${total}`;
-
-  let nearestId = WORLD_PINS[0]?.id ?? '';
-  let nearestLabel = WORLD_PINS[0]?.label ?? '集市喷泉';
-  let nearestDist = Infinity;
-
+  const { playerX, playerY, playerZ } = lastMapState;
+  let nearestId: string | null = null;
+  let nearestDist = 28;
   for (const pin of WORLD_PINS) {
-    const d = Math.round(Math.hypot(lastMapState.playerX - pin.x, lastMapState.playerZ - pin.z));
+    if (pin.id === 'sky' && playerY < 17) continue;
+    const d = Math.hypot(playerX - pin.x, playerY - (pin.y ?? 0), playerZ - pin.z);
     if (d < nearestDist) {
       nearestDist = d;
       nearestId = pin.id;
-      nearestLabel = pin.label;
-    }
-    const distEl = fastTravelList.querySelector<HTMLElement>(`[data-pin-dist="${pin.id}"]`);
-    if (distEl) {
-      distEl.textContent = d < 24 ? '当前所在' : `距 ${d}m`;
     }
   }
-
-  mapStatZone.textContent = nearestLabel;
-  for (const card of fastTravelList.querySelectorAll<HTMLButtonElement>('.ft-btn')) {
-    card.classList.toggle('is-here', card.dataset.pinId === nearestId && nearestDist < 28);
+  for (const button of fastTravelList.querySelectorAll<HTMLButtonElement>('.ft-btn')) {
+    if (button.dataset.pinId === nearestId) button.setAttribute('aria-current', 'location');
+    else button.removeAttribute('aria-current');
   }
 }
 
 function closeWorldMap(): void {
-  hoveredMapPinId = null;
-  for (const card of fastTravelList.querySelectorAll<HTMLButtonElement>('.ft-btn')) {
-    card.classList.remove('is-hovered');
-  }
+  if (mapModal.classList.contains('hidden')) return;
   mapModal.classList.add('hidden');
+  cancelAtlasGesture();
+  fullCanvas.classList.remove('is-pin');
+  setMapHoverPin(null);
+  syncModalInputLock();
+  if (!hud.classList.contains('hidden')) atlasOpener?.focus({ preventScroll: true });
+  atlasOpener = null;
+}
+
+function travelFromAtlas(pinId: string): void {
+  closeWorldMap();
+  activeWorld?.fastTravelTo(pinId);
 }
 
 function populateFastTravelList(): void {
@@ -929,28 +920,20 @@ function populateFastTravelList(): void {
     btn.className = 'ft-btn';
     btn.dataset.pinId = pin.id;
     btn.style.setProperty('--pin-color', pin.color);
+    btn.setAttribute('aria-label', `传送至${pin.label}`);
     btn.innerHTML = `
-      <img class="ft-bg" src="${pin.image}" alt="${pin.label}" loading="eager" />
-      <span class="ft-scrim" aria-hidden="true"></span>
-      <span class="ft-content">
-        <span class="ft-row-top">
-          <strong class="ft-name"><i class="ft-gem"></i>${pin.label}</strong>
-          <span class="ft-dist" data-pin-dist="${pin.id}">距 --m</span>
-        </span>
-        <span class="ft-row-bot">
-          <span class="ft-sub">${pin.sublabel}</span>
-          <span class="ft-go">瞬移 ▸</span>
-        </span>
-      </span>
+      <span class="ft-gem" aria-hidden="true"></span>
+      <span class="ft-name">${pin.label}</span>
     `;
-    btn.addEventListener('pointerenter', () => setMapHoverPin(pin.id));
-    btn.addEventListener('pointerleave', () => {
+    const highlight = () => setMapHoverPin(pin.id);
+    const unhighlight = () => {
       if (hoveredMapPinId === pin.id) setMapHoverPin(null);
-    });
-    btn.onclick = () => {
-      activeWorld?.fastTravelTo(pin.id);
-      closeWorldMap();
     };
+    btn.addEventListener('pointerenter', highlight);
+    btn.addEventListener('pointerleave', unhighlight);
+    btn.addEventListener('focus', highlight);
+    btn.addEventListener('blur', unhighlight);
+    btn.addEventListener('click', () => travelFromAtlas(pin.id));
     fastTravelList.appendChild(btn);
   }
 }
@@ -966,6 +949,8 @@ function syncDropdownSelection(id: ChapterId): void {
 
 function showGraphicsRecovery(): void {
   hud.classList.add('hidden');
+  if (loadingScreen.classList.contains('hidden')) loadingProgress = 0;
+  loadingDownload.textContent = '';
   loadingScreen.classList.remove('hidden');
   setProgress(98, '正在恢复图形连接');
   btnLoadingHome.classList.remove('hidden');
@@ -976,6 +961,7 @@ function showWorldLoadError(error: unknown): void {
   worldRenderState = 'idle';
   hud.classList.add('hidden');
   loadingScreen.classList.remove('hidden');
+  loadingDownload.textContent = '';
   loadingPercent.textContent = '场景加载失败，请返回标题页重试';
   btnLoadingHome.classList.remove('hidden');
   syncPortraitPrompt();
@@ -996,18 +982,18 @@ async function enterOpenWorld(
   portraitLandscapeModal.classList.add('hidden');
   btnLoadingHome.classList.add('hidden');
 
-  // --- Phase 1: preload entry models and shared textures (skippable for tests) ---
-  // Runs before any world geometry exists, so the asset cost lands on the asset
-  // overlay below instead of streaming in mid-play. Fail-open, never throws.
+  loadingTag.textContent = mode === 'saved' ? '读取存档 · 阿格拉巴' : meta.tag;
+  loadingTitle.textContent = mode === 'saved' ? '欢迎回到星夜城邦' : meta.title;
+  loadingProgress = 0;
+  loadingDownload.textContent = '';
+  setProgress(0, '准备资源');
+  loadingScreen.classList.remove('hidden');
+
   await preloadAssetsOnce();
   if (token !== loadToken) return;
 
-  loadingScreen.classList.remove('hidden');
-  loadingBg.style.backgroundImage = `url('${meta.backdrop}')`;
-  loadingTag.textContent = mode === 'saved' ? '读取存档 · 阿格拉巴' : meta.tag;
-  loadingTitle.textContent = mode === 'saved' ? '欢迎回到星夜城邦' : meta.title;
-  loadingQuote.textContent = meta.quote;
-  setProgress(10, '正在准备开放世界');
+  loadingDownload.textContent = '';
+  setProgress(ASSET_PROGRESS_END, '正在准备开放世界');
 
   ui.hideWishModal();
   ui.hideCavePostcardModal();
@@ -1017,8 +1003,9 @@ async function enterOpenWorld(
   ui.hidePostcardGallery();
   ui.showRubOverlay(false);
   portraitLandscapeModal.classList.add('hidden');
-  mapModal.classList.add('hidden');
+  closeWorldMap();
   questBoard.close(false);
+  syncModalInputLock();
   subtitleBar.classList.add('hidden');
 
   if (mode === 'saved' && activeWorld) {
@@ -1035,7 +1022,7 @@ async function enterOpenWorld(
     if (!activeWorld) {
       const world = await createOpenWorld(ctx, (pct, label) => {
         if (token === loadToken) {
-          setProgress(10 + pct * 0.85, label);
+          setProgress(ASSET_PROGRESS_END + pct * (95 - ASSET_PROGRESS_END) / 100, label);
         }
       });
       if (token !== loadToken) {
@@ -1173,7 +1160,9 @@ hudQuestToggle.addEventListener('click', (event) => {
   event.stopPropagation();
   const collapsed = hudQuestWrap.classList.toggle('collapsed');
   hudQuestToggle.setAttribute('aria-expanded', String(!collapsed));
-  hudQuestToggle.setAttribute('aria-label', collapsed ? '展开当前任务' : '收起当前任务');
+  const label = collapsed ? '展开当前任务' : '收起当前任务';
+  hudQuestToggle.setAttribute('aria-label', label);
+  hudQuestToggle.title = label;
 });
 btnQuests.addEventListener('click', openQuestBoard);
 btnCloseQb.addEventListener('click', closeQuestBoard);
@@ -1198,17 +1187,15 @@ btnOpenSundial.addEventListener('click', () => {
 });
 
 function openWorldMap(): void {
-  hoveredMapPinId = null;
-  updateWorldMapMeta();
-  if (lastMapState) mapRenderer.renderFullMap(lastMapState, null);
+  if (!activeWorld || hud.classList.contains('hidden') || !mapModal.classList.contains('hidden')) return;
+  const focused = document.activeElement;
+  atlasOpener = focused instanceof HTMLElement && hud.contains(focused) ? focused : minimapWrap;
+  mapRenderer.resetFullView();
   mapModal.classList.remove('hidden');
-}
-
-function getFullMapCanvasUV(e: PointerEvent | MouseEvent): [number, number] {
-  const rect = fullCanvas.getBoundingClientRect();
-  const u = input.forceLandscapeRotated ? (e.clientY - rect.top) / rect.height : (e.clientX - rect.left) / rect.width;
-  const v = input.forceLandscapeRotated ? (rect.right - e.clientX) / rect.width : (e.clientY - rect.top) / rect.height;
-  return [u, v];
+  syncModalInputLock();
+  syncCurrentTravelPoint();
+  drawWorldMap();
+  btnCloseMap.focus({ preventScroll: true });
 }
 
 minimapWrap.addEventListener('click', openWorldMap);
@@ -1218,24 +1205,44 @@ mapModal.addEventListener('click', (e) => {
   if (e.target === mapModal) closeWorldMap();
 });
 
-fullCanvas.addEventListener('pointermove', (e) => {
-  const [u, v] = getFullMapCanvasUV(e);
-  const pin = mapRenderer.hitTestFullMapPin(u, v, WORLD_PINS);
-  fullCanvas.style.cursor = pin ? 'pointer' : 'default';
-  setMapHoverPin(pin ? pin.id : null);
-});
-fullCanvas.addEventListener('pointerleave', () => {
-  fullCanvas.style.cursor = 'default';
-  setMapHoverPin(null);
-});
-fullCanvas.addEventListener('click', (e) => {
-  const [u, v] = getFullMapCanvasUV(e);
-  const pin = mapRenderer.hitTestFullMapPin(u, v, WORLD_PINS);
-  if (pin) {
-    activeWorld?.fastTravelTo(pin.id);
-    closeWorldMap();
+mapModal.addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab') return;
+  const buttons = mapModal.querySelectorAll<HTMLButtonElement>('button');
+  const first = buttons[0];
+  const last = buttons[buttons.length - 1];
+  if (document.activeElement === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
   }
 });
+
+const cancelAtlasGesture = bindAtlasGestures(fullCanvas, {
+  isRotated: () => input.forceLandscapeRotated,
+  transform(from, to, zoom) {
+    if (mapRenderer.transformFullMap(from, to, zoom)) drawWorldMap();
+  },
+  hover(point) {
+    const pin = point ? mapRenderer.hitTestFullMapPin(...point) : null;
+    fullCanvas.classList.toggle('is-pin', !!pin);
+    setMapHoverPin(pin?.id ?? null);
+  },
+  tap(point) {
+    const pin = mapRenderer.hitTestFullMapPin(...point);
+    if (pin) travelFromAtlas(pin.id);
+  }
+});
+
+const mapCenter = [0.5, 0.5] as const;
+for (const [id, zoom] of [['btn-map-zoom-in', 1.4], ['btn-map-zoom-out', 1 / 1.4]] as const) {
+  document.getElementById(id)!.addEventListener('click', () => {
+    if (mapRenderer.transformFullMap(mapCenter, mapCenter, zoom)) drawWorldMap();
+  });
+}
+document.getElementById('btn-map-reset')!.addEventListener('click', () => {
+  mapRenderer.resetFullView();
+  drawWorldMap();
+});
+new ResizeObserver(drawWorldMap).observe(fullCanvas);
 
 btnAudio.addEventListener('click', () => {
   audio.unlock();
@@ -1306,7 +1313,7 @@ function syncDisplayModeButtons(): void {
 
 function syncPortraitPrompt(): void {
   const isPortrait = window.innerHeight > window.innerWidth && !document.body.classList.contains('force-landscape');
-  const isLoading = !loadingScreen.classList.contains('hidden') || !assetLoadingScreen.classList.contains('hidden');
+  const isLoading = !loadingScreen.classList.contains('hidden');
   const shouldShow = isPortrait && !portraitPromptDismissed && !isLoading;
   portraitLandscapeModal.classList.toggle('hidden', !shouldShow);
 }
@@ -1613,7 +1620,8 @@ function isCaveModalInputLocked(): boolean {
 }
 
 function syncModalInputLock(): void {
-  const locked = isCaveModalInputLocked() || !questBoardModal.classList.contains('hidden');
+  const locked = isCaveModalInputLocked() ||
+    !questBoardModal.classList.contains('hidden') || !mapModal.classList.contains('hidden');
   input.setWorldInputLocked(locked);
   if (locked) {
     joyPointerId = null;

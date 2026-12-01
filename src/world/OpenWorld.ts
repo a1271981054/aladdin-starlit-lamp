@@ -49,6 +49,7 @@ import { LocalPointLights } from './LocalPointLights';
 import { AutoColliderBinder } from './AutoCollision';
 import { EXPANSION_REGIONS, buildExpansionRegion, buildPremiumDecor, setArtColliderBinder, type ExpansionRegionId, type RegionDeps } from './Regions';
 import { buildWalkableBuildings } from './WalkableBuildings';
+import { createOasisVegetation, oasisGrassCoverage } from './WorldEcology';
 import {
   BAZAAR_PLAZA, CARAVAN_GATE, GROVES, HARBOR_SEA, MARKET_HOUSES, MARKET_STALLS, OASIS_POOL,
   PALACE_COURT, PALACE_PAVILIONS, PATH_LAMPS, TERRACE_COURT, WAYSIDE_ROCKS
@@ -78,6 +79,10 @@ let activeHeightField: GroundHeightField | null = null;
 const NPC_LIVING_CYCLE: AnimState[] = ['idle', 'look_around', 'talk', 'wave', 'stretch', 'salute'];
 const expansionRegionIds = Object.keys(EXPANSION_REGIONS) as ExpansionRegionId[];
 const PALACE_BENCH = { x: -5.7, y: 2.8, z: -71.9 };
+
+function isInLionCaveArea(x: number, z: number): boolean {
+  return x > 64 && x < 108 && Math.abs(z + 16) < 16.5;
+}
 
 interface InteractTarget {
   id: string;
@@ -239,11 +244,18 @@ export async function createOpenWorld(
   const heightField = new GroundHeightField(terrain.getY);
   activeHeightField = heightField;
   scene.add(terrain.mesh);
+  const oasisVegetation = createOasisVegetation(terrain.getY);
+  scene.add(oasisVegetation.group);
 
   let waterAccum = 0;
   let printAccum = 0;
   let swimTilt = 0;
   let playerWaterMode: WaterSample['mode'] = 'dry';
+  let swimIdleTime = 0;
+  let swimPropelling = false;
+  let swimSubmersion = 0;
+  let drowningTick = 0;
+  let warnedAboutSinking = false;
   let printFlip = 1;
   for (const item of TERRAIN_SCENERY) {
     void loadEnvModel(item.name, item.height, () => new THREE.Group(), item.rotY).then((model) => {
@@ -361,20 +373,10 @@ export async function createOpenWorld(
 
   // Eastern Oasis Animated Realistic Water Basin + Coastal Sandstone Rocks & Reeds
   // ---- Water physics: depth sampling, wading wakes, swimming ----
-  // Oasis bowl + the harbour sea shelf. Both mirror the bowl shape the water
-  // shader draws, so depth always matches what the player sees.
-  // Bed height for a bowl-shaped basin: equals surfaceY at the rim (depth 0) and
-  // dips `depthMax` metres at the centre, matching the water shader's own basin.
-  const bowlDepth = (cx: number, cz: number, radius: number, depthMax: number, rimY: number) => (
-    x: number,
-    z: number
-  ) =>
-    rimY -
-    depthMax * Math.max(0, 1 - ((x - cx) * (x - cx) + (z - cz) * (z - cz)) / (radius * radius));
   const waterZones: WaterZone[] = ([['oasis', OASIS_POOL], ['sea', HARBOR_SEA]] as const).map(([id, water]) => ({
     id,
     surfaceY: water.surfaceY,
-    bedY: bowlDepth(water.x, water.z, water.radius, water.depth, water.surfaceY - 0.02),
+    bedY: terrain.getY,
     contains: (x, z) => (x - water.x) ** 2 + (z - water.z) ** 2 < water.radius ** 2
   }));
   const waterPhysics = createWaterPhysics({ zones: waterZones, swimDepth: 1.15 });
@@ -389,11 +391,37 @@ export async function createOpenWorld(
     return 'sand';
   };
 
-  const oasisWater = skyAtmo.createOasisWaterSystem(OASIS_POOL.radius);
+  const oasisWater = skyAtmo.createOasisWaterSystem(OASIS_POOL.radius, 'oasis', OASIS_POOL.depth);
   oasisWater.position.set(OASIS_POOL.x, OASIS_POOL.surfaceY, OASIS_POOL.z);
   scene.add(oasisWater);
+
+  const jettyTop = 0.2;
+  const jettyWood = new THREE.MeshStandardMaterial({ color: 0x815833, roughness: 0.88 });
+  const jettyDeck = new THREE.InstancedMesh(new THREE.BoxGeometry(3.6, 0.14, 0.425), jettyWood, 11);
+  jettyDeck.name = 'oasis-north-jetty';
+  jettyDeck.castShadow = true;
+  jettyDeck.receiveShadow = true;
+  const jettyMatrix = new THREE.Matrix4();
+  for (let plank = 0; plank < jettyDeck.count; plank++) {
+    jettyDeck.setMatrixAt(plank, jettyMatrix.makeTranslation(41.4, jettyTop - 0.07, 5.32 + plank * 0.43));
+    jettyDeck.setColorAt(plank, new THREE.Color().setScalar(0.82 + (plank % 5) * 0.042));
+  }
+  scene.add(jettyDeck);
+  heightField.registerPlatform(39.6, 43.2, 5.1075, 9.8325, jettyTop);
+  const postGeometry = new THREE.CylinderGeometry(0.12, 0.16, 1, 7);
+  for (const x of [39.76, 43.04]) {
+    for (const z of [6.05, 9.4]) {
+      const bed = terrain.getY(x, z) - 0.08;
+      const top = jettyTop + 0.22;
+      const post = new THREE.Mesh(postGeometry, jettyWood);
+      post.scale.y = top - bed;
+      post.position.set(x, (top + bed) * 0.5, z);
+      post.castShadow = true;
+      scene.add(post);
+      circles.push({ x, z, radius: 0.15, minY: bed, maxY: top });
+    }
+  }
   const shoreRockMat = new THREE.MeshStandardMaterial({ color: 0x9b7e5b, roughness: 0.88 });
-  const reedMat = new THREE.MeshStandardMaterial({ color: 0x4c7c3e, roughness: 0.72, side: THREE.DoubleSide });
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2 + 0.35;
     const rx = OASIS_POOL.x + Math.cos(a) * OASIS_POOL.radius;
@@ -406,16 +434,7 @@ export async function createOpenWorld(
     boulder.castShadow = true;
     boulder.receiveShadow = true;
     scene.add(boulder);
-    const reedGroup = new THREE.Group();
-    reedGroup.position.set(rx - Math.cos(a) * 0.75, ry + 0.05, rz - Math.sin(a) * 0.75);
-    for (let k = 0; k < 4; k++) {
-      const blade = new THREE.Mesh(new THREE.ConeGeometry(0.05, 1.05 + (k % 2) * 0.28, 4), reedMat);
-      blade.position.set((k - 1.5) * 0.12, 0.5, ((k * 7) % 3 - 1) * 0.1);
-      blade.rotation.z = (k - 1.5) * 0.12;
-      reedGroup.add(blade);
-    }
-    scene.add(reedGroup);
-    skyAtmo.windTargets.push({ obj: reedGroup, amp: 0.09, freq: 2.1, phase: i * 1.1, axis: 'z' });
+    circles.push({ x: rx, z: rz, radius: 0.65 + (i % 3) * 0.19, maxY: ry + 0.85 });
   }
 
   // Eastern Interior Cave Vault Shell (expanded for 2-route Wind & Light Escape Challenge)
@@ -1111,7 +1130,7 @@ export async function createOpenWorld(
           scene.add(m);
           addObjectBoxCollider(m, 0.35);
         }),
-        ...GROVES.map(async ({ x, z, model, height, radius }, idx) => {
+        ...GROVES.map(async ({ x, z, model, height }, idx) => {
           const palm = await loadEnvModel(model, height, createFallbackPalm, idx * 0.9);
           if (worldDisposed) return;
           const y = getWorldGroundY(x, z);
@@ -1119,12 +1138,6 @@ export async function createOpenWorld(
           scene.add(palm);
           skyAtmo.windTargets.push({ obj: palm, amp: 0.024, freq: 1.45, phase: idx * 0.8, axis: 'z' });
           circles.push({ x, z, radius: 0.48, maxY: y + height });
-          const undergrowth = await loadEnvModel(idx % 2 === 0 ? 'plant_oasis_reeds' : 'plant_oasis_reeds_b', 0.87, () => new THREE.Group(), idx);
-          if (worldDisposed) return;
-          const dx = Math.cos(idx * 2.4) * radius * 0.5;
-          const dz = Math.sin(idx * 2.4) * radius * 0.5;
-          undergrowth.position.set(x + dx, getWorldGroundY(x + dx, z + dz) - 0.04, z + dz);
-          scene.add(undergrowth);
         }),
         ...WAYSIDE_ROCKS.map(async ({ x, z, height, yaw }) => {
           const model = await loadEnvModel('rock_desert_cluster', height, () => new THREE.Group(), yaw);
@@ -1238,8 +1251,8 @@ export async function createOpenWorld(
   weaverNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(weaverNpc);
 
-  ferrymanNpc.position.set(32.5, getWorldGroundY(32.5, 19.5), 19.5);
-  ferrymanNpc.rotation.y = -Math.PI * 0.6;
+  ferrymanNpc.position.set(38.65, getWorldGroundY(38.65, 6.85), 6.85);
+  ferrymanNpc.rotation.y = Math.PI * 0.25;
   ferrymanNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(ferrymanNpc);
 
@@ -1420,12 +1433,13 @@ export async function createOpenWorld(
   // --- 5b. EXPANSION REGIONS (zone streamed) + 12-STEP STORY PROPS ---
   const loadedRegions = new Set<ExpansionRegionId>();
   const regionGroups = new Map<ExpansionRegionId, THREE.Group>();
+  const unloadedRegionProp = new THREE.Group();
   const regionDeps: RegionDeps = {
     heightField,
     colliders,
     circles,
     windTargets: skyAtmo.windTargets,
-    makeWater: (radius: number) => skyAtmo.createOasisWaterSystem(radius),
+    makeWater: (radius: number) => skyAtmo.createOasisWaterSystem(radius, 'harbor', HARBOR_SEA.depth),
     makePointLight: (color, intensity, distance) => pointLights.create(color, intensity, distance),
     registerLantern: (light, base) => skyAtmo.registerLanternLight(light, base)
   };
@@ -2571,7 +2585,7 @@ export async function createOpenWorld(
     circles,
     getGroundY: playerSupportY,
     customClamp: (pos, radius) => {
-      if (pos.x > 66.2 && Math.abs(pos.z + 16) < 16.5 && pos.y < 13) {
+      if (pos.x > 66.2 && isInLionCaveArea(pos.x, pos.z) && pos.y < 13) {
         // Keep entrance open corridor completely passable when challenge hasn't sealed the door
         if (!caveChallengeActive && pos.x < 71.5 && Math.abs(pos.z + 16) < 5.0) return;
         const windExitReady =
@@ -2759,9 +2773,13 @@ export async function createOpenWorld(
 
   }
 
-  function syncPlayerEquipment(): void {
+  function syncPlayerCape(): void {
     const clothCape = aladdin.userData.clothCape as THREE.Object3D | undefined;
-    if (clothCape) clothCape.visible = hasCape || comparisonMode;
+    if (clothCape) clothCape.visible = (hasCape || comparisonMode) && playerWaterMode !== 'swim';
+  }
+
+  function syncPlayerEquipment(): void {
+    syncPlayerCape();
     playerCarpet.visible = flying;
     rooftopCarpet.visible = !flying && !hasCarpet;
     syncCaveVisuals();
@@ -3419,7 +3437,7 @@ export async function createOpenWorld(
   }
 
   function getActiveCaveStepObjective(): CaveStepObjective | null {
-    const insideCave = aladdin.position.x > 64 && Math.abs(aladdin.position.z + 16) < 16;
+    const insideCave = isInLionCaveArea(aladdin.position.x, aladdin.position.z) && aladdin.position.y < 14;
     if (!caveChallengeActive) {
       if (insideCave && !hasLamp) {
         return {
@@ -4439,7 +4457,7 @@ export async function createOpenWorld(
       },
       pos: new THREE.Vector3(RUINS_ANCHOR.sundial.x, 3.0, RUINS_ANCHOR.sundial.z),
       radius: 5.2,
-      mesh: plazaDisc,
+      get mesh() { return regionGroups.get('ruins')?.getObjectByName('ruins-sundial') ?? unloadedRegionProp; },
       enabled: () => storyStage >= STAGE.HEIST,
       onTrigger: () => {
         interactAnimTimer = 0.5;
@@ -4454,7 +4472,7 @@ export async function createOpenWorld(
       },
       pos: new THREE.Vector3(RUINS_ANCHOR.hatch.x, 1.6, RUINS_ANCHOR.hatch.z),
       radius: 4.4,
-      mesh: plazaDisc,
+      get mesh() { return regionGroups.get('ruins')?.getObjectByName('ruins-hatch') ?? unloadedRegionProp; },
       enabled: () => storyStage >= STAGE.DAYNIGHT && !palaceRoutes.has('tunnel'),
       onTrigger: () => {
         interactAnimTimer = 0.6;
@@ -4751,6 +4769,14 @@ export async function createOpenWorld(
   function jumpToLandmark(pinId: string): void {
     const pin = WORLD_PINS.find((p) => p.id === pinId);
     if (!pin) return;
+    if (pinId === 'sky' && !hasCarpet) {
+      notify('取得飞毯后，才能前往云海浮岛。', 2800);
+      return;
+    }
+    if (pinId === 'cave' && !banditRoadCleared) {
+      notify('先处理通往狮窟的沙盗路障，再传送到狮窟。', 3000);
+      return;
+    }
     carpetLanding = false;
     pendingCavePostcardRoute = null;
     sittingOnBench = false;
@@ -4758,7 +4784,10 @@ export async function createOpenWorld(
     caveActiveWish = null;
     caveNeedWish = false;
     if (dateFlightActive) endRoyalDate(true);
-    aladdin.position.set(pin.x, (pin.y ?? getWorldGroundY(pin.x, pin.z)) + 0.15, pin.z);
+    const palaceApproach = pinId === 'palace' && !palaceGateBreached;
+    const z = palaceApproach ? -41 : pin.z;
+    const y = palaceApproach ? getWorldGroundY(pin.x, z) : pin.y ?? getWorldGroundY(pin.x, z);
+    aladdin.position.set(pin.x, y + 0.15, z);
     body.vx = body.vy = body.vz = 0;
     if (pinId === 'bazaar') {
       aladdin.rotation.y = Math.PI;
@@ -4767,9 +4796,6 @@ export async function createOpenWorld(
       storyStage = Math.max(storyStage, STAGE.RING);
       aladdin.rotation.y = Math.PI * 0.5;
     } else if (pinId === 'terrace') {
-      hasRing = true;
-      if (!hasLamp && storyStage >= STAGE.LAMP) hasLamp = true;
-      storyStage = Math.max(storyStage, STAGE.ROAD_CLEAR);
       lampShrineModel.visible = hasLamp;
       if (genieActivated) {
         genie.position.set(-49, 3.8, -15);
@@ -4816,6 +4842,8 @@ export async function createOpenWorld(
       enterCaveTrial();
     } else if (id === 'ch3a') {
       flying = false;
+      hasRing = true;
+      storyStage = Math.max(storyStage, STAGE.ROAD_CLEAR);
       skyAtmo.setWorldHour(21.5);
       ctx.audio.startAmbient('mystic');
       jumpToLandmark('terrace');
@@ -5067,20 +5095,30 @@ export async function createOpenWorld(
 
   combat = new CombatSystem(scene, aladdin, body, {
     getWorldGroundY,
+    canEnemyWalkAt: (x, z) => {
+      const water = waterPhysics.sample(x, z);
+      return water.mode !== 'swim' || getWorldGroundY(x, z) > water.surfaceY + 0.14;
+    },
     physicsWorld,
     audio: ctx.audio,
     skyAtmo,
     showSubtitle: (text, ms) => ctx.ui.showSubtitle(text, ms),
     grantReward,
     onPlayerHurtUI: () => ctx.ui.flashDamage?.(),
-    onPlayerDefeated: () => {
+    onPlayerDefeated: (cause) => {
       flying = false;
       aladdin.position.set(0, 0.15, 10);
-      aladdin.rotation.y = Math.PI;
+      aladdin.rotation.set(0, Math.PI, 0);
       body.vx = body.vy = body.vz = 0;
+      swimTilt = 0;
+      body.stamina = 0.28;
+      body.staminaRestDelay = 2.8;
+      body.staminaExhausted = false;
       alignBehindPlayerCamera();
       syncPlayerEquipment();
-      ctx.ui.showSubtitle('✦ 体力不支，守护魔戒将你安全送回集市喷泉！休整后再次迎战吧！', 3600);
+      ctx.ui.showSubtitle(cause === 'drowning'
+        ? '✦ 你在深水里失去了意识，醒来时已被救回集市。'
+        : '✦ 生命耗尽，守护魔戒将你安全送回集市喷泉！', 3600);
     },
     onEnemyDefeated: (arch: EnemyArchetype) => {
       if (arch === 'bandit') {
@@ -5118,6 +5156,7 @@ export async function createOpenWorld(
         grounded: body.grounded,
         vy: body.vy,
         speed: body.speed,
+        stamina: body.stamina,
         hp: combat.playerHp,
         combatMode: combat.mode,
         comboStep: combat.comboStep,
@@ -5463,6 +5502,9 @@ export async function createOpenWorld(
       motionSpeed: body.speed,
       waterMode: playerWaterMode,
       swimTilt,
+      swimPropelling,
+      swimSubmersion,
+      stamina: body.stamina,
       x: aladdin.position.x,
       y: aladdin.position.y,
       z: aladdin.position.z,
@@ -5579,7 +5621,7 @@ export async function createOpenWorld(
       updateUI(lastElapsed);
     },
     triggerAttack: () => {
-      if (sittingOnBench || rubModeActive || flying || ctx.input.isWorldInputLocked() || ctx.ui.isCaveModalOpen?.()) return;
+      if (sittingOnBench || rubModeActive || flying || playerWaterMode === 'swim' || ctx.input.isWorldInputLocked() || ctx.ui.isCaveModalOpen?.()) return;
       combat.triggerAttack();
     },
     cycleCombatMode: (modeIndex?: number) => {
@@ -5778,9 +5820,9 @@ export async function createOpenWorld(
           const wading = water.mode === 'wade' && aladdin.position.y <= water.surfaceY + 0.14;
           const speedScale = wading ? 0.8 : 1;
           horizSpeed = stepCharacterPhysics(aladdin, body, ctx.input, physicsWorld, dt, {
-            walkSpeed: swimming ? 1.5 : (heroMotion ? 2.05 : 3.4) * speedScale,
-            jogSpeed: swimming ? 2.1 : (heroMotion ? 2.85 : 5.4) * speedScale,
-            sprintSpeed: swimming ? 2.1 : 9.4 * speedScale,
+            walkSpeed: (heroMotion ? 2.05 : 3.4) * speedScale,
+            jogSpeed: swimming ? 2.25 : (heroMotion ? 2.85 : 5.4) * speedScale,
+            sprintSpeed: 9.4 * speedScale,
             swimming
           });
         }
@@ -5789,44 +5831,73 @@ export async function createOpenWorld(
         body.speed = 0;
       }
 
-      // ---- Water: wade slows you down, deep water floats and swims ----
+      // Deep water only supports active strokes. A pier remains walkable above it.
       let inWaterMode: WaterSample['mode'] = 'dry';
+      let targetSwimTilt = 0;
       if (!flying) {
         const wet = waterPhysics.sample(aladdin.position.x, aladdin.position.z);
-        // The player can stand on a pier, or jump, above the same XZ as a water zone.
         if (aladdin.position.y <= wet.surfaceY + 0.14) inWaterMode = wet.mode;
         if (inWaterMode === 'swim') {
-          // Float with the body pitched forward like a swimmer, head above water.
-          const bob = Math.sin(elapsed * 2.6) * 0.05;
-          const floatY = wet.surfaceY - 0.52 + bob;
-          aladdin.position.y += (floatY - aladdin.position.y) * Math.min(1, dt * 5.5);
+          if (!modalLocked) {
+            swimPropelling = ctx.input.getDesiredSpeedMode().mag > 0.05 && horizSpeed > 0.45;
+            swimIdleTime = swimPropelling ? 0 : swimIdleTime + dt;
+            const sinking = swimIdleTime > 0.48;
+            // In a shallower part of the basin the body settles diagonally on the bottom.
+            targetSwimTilt = sinking
+              ? Math.max(0.27, Math.acos(THREE.MathUtils.clamp((wet.depth - 0.23) / 1.54, 0, 1)))
+              : 1.23;
+            const bob = swimPropelling ? Math.sin(elapsed * 7.2) * 0.037 : 0;
+            const targetY = wet.surfaceY + (sinking ? -1.86 : -0.25 + bob);
+            const nextY = THREE.MathUtils.lerp(aladdin.position.y, targetY, 1 - Math.exp(-dt * (sinking ? 1.65 : 5.2)));
+            aladdin.position.y = Math.max(wet.bedY + 0.015, nextY);
+            const mouthY = aladdin.position.y + 1.29 * Math.cos(swimTilt) - 0.07 * Math.sin(swimTilt);
+            swimSubmersion = THREE.MathUtils.clamp((wet.surfaceY + 0.025 - mouthY) / 0.38, 0, 1);
+            if (sinking && !warnedAboutSinking) {
+              warnedAboutSinking = true;
+              notify('深水中需要持续划水，停下会下沉。', 2200);
+            }
+            if (swimSubmersion > 0.34) {
+              drowningTick -= dt;
+              if (drowningTick <= 0) {
+                drowningTick = 1;
+                if (combat.takeDrowningDamage()) inWaterMode = 'dry';
+              }
+            } else drowningTick = 0;
+          } else targetSwimTilt = swimTilt;
           body.vy = 0;
           body.grounded = false;
-          body.vx *= Math.exp(-1.1 * dt);
-          body.vz *= Math.exp(-1.1 * dt);
-          horizSpeed = Math.min(horizSpeed, 2.1);
+          horizSpeed = Math.min(horizSpeed, 2.25);
         } else if (inWaterMode === 'wade') {
           body.vx *= Math.exp(-0.75 * dt);
           body.vz *= Math.exp(-0.75 * dt);
           horizSpeed *= 0.8;
         }
-        // Wakes: rings where you move through shallow water.
-        if (inWaterMode !== 'dry' && (horizSpeed > 0.6 || body.justJumped || body.justLanded)) {
+        if (inWaterMode === 'wade' && (horizSpeed > 0.6 || body.justLanded)) {
           waterAccum += dt;
-          const gap = horizSpeed > 4.5 ? 0.16 : 0.3;
-          if (waterAccum > gap) {
+          if (waterAccum >= 0.28) {
             waterAccum = 0;
-            const wakeStrength = inWaterMode === 'swim' ? 0.85 : Math.min(1, 0.3 + horizSpeed * 0.1);
-            waterPhysics.splash(aladdin.position.x, aladdin.position.z, wakeStrength);
+            waterPhysics.splash(aladdin.position.x, aladdin.position.z, Math.min(1, 0.3 + horizSpeed * 0.1));
           }
         }
       }
-      playerWaterMode = inWaterMode;
-      const targetSwimTilt = inWaterMode === 'swim' ? 1.02 : 0;
-      swimTilt += (targetSwimTilt - swimTilt) * Math.min(1, dt * 5);
+      if (inWaterMode !== 'swim') {
+        swimIdleTime = 0;
+        swimPropelling = false;
+        swimSubmersion = 0;
+        drowningTick = 0;
+        warnedAboutSinking = false;
+      }
+      if (inWaterMode !== 'wade') waterAccum = 0;
+      if (playerWaterMode !== inWaterMode) {
+        playerWaterMode = inWaterMode;
+        syncPlayerCape();
+      }
+      aladdin.userData.swimming = inWaterMode === 'swim';
+      swimTilt = THREE.MathUtils.lerp(swimTilt, targetSwimTilt, 1 - Math.exp(-dt * 5));
+      const grassyGround = oasisGrassCoverage(aladdin.position.x, aladdin.position.z) > 0.55;
 
       // ---- Footprints: distance-driven so they land on every stride ----
-      if (!flying && body.grounded && inWaterMode === 'dry' && horizSpeed > 0.25) {
+      if (!flying && !grassyGround && body.grounded && inWaterMode === 'dry' && horizSpeed > 0.25) {
         printAccum += horizSpeed * dt;
         if (printAccum > 0.82) {
           printAccum = 0;
@@ -5841,7 +5912,7 @@ export async function createOpenWorld(
             groundKindAt(aladdin.position.x, aladdin.position.z)
           );
         }
-      } else if (!body.grounded || inWaterMode !== 'dry') {
+      } else if (!body.grounded || grassyGround || inWaterMode !== 'dry') {
         printAccum = 0;
       }
 
@@ -5950,7 +6021,7 @@ export async function createOpenWorld(
           );
         }
       }
-      if (horizSpeed > 0.8 || flying) {
+      if ((inWaterMode === 'dry' && !grassyGround && horizSpeed > 0.8) || flying) {
         dustAccum += dt;
         if (dustAccum > (flying ? 0.08 : horizSpeed > 6.8 ? 0.14 : 0.26)) {
           dustAccum = 0;
@@ -5964,13 +6035,12 @@ export async function createOpenWorld(
         combat.cycleMode(swMode === 'next' ? undefined : swMode);
       }
       const requestedAttack = ctx.input.consumeAttack();
-      if (requestedAttack && !modalLocked && !sittingOnBench && !rubModeActive && !flying) {
+      if (requestedAttack && !modalLocked && !sittingOnBench && !rubModeActive && !flying && inWaterMode !== 'swim') {
         combat.triggerAttack(requestedAttack);
       }
-      if (Math.hypot(aladdin.position.x, aladdin.position.z) < 5.5 && combat.playerHp < combat.playerMaxHp) {
-        combat.healFull();
-      }
-      combat.update(dt, elapsed, sittingOnBench || rubModeActive || caveChallengeActive || modalLocked || aladdin.position.y > 4.5);
+      const inDeepWater = inWaterMode === 'swim';
+      const recovery = inDeepWater || modalLocked ? 'blocked' : Math.hypot(aladdin.position.x, aladdin.position.z) < 5.5 ? 'fountain' : 'normal';
+      combat.update(dt, elapsed, sittingOnBench || rubModeActive || caveChallengeActive || modalLocked || inDeepWater || aladdin.position.y > 4.5, recovery);
 
       // Determine Aladdin's Zelda-style Multi-Phase Locomotion & Combat State
       if (interactAnimTimer > 0) interactAnimTimer -= dt;
@@ -6005,11 +6075,18 @@ export async function createOpenWorld(
         elapsed,
         dt,
         flying,
+        swimPropelling,
+        swimSubmersion,
+        onSwimStroke: () => {
+          if (swimSubmersion < 0.45) {
+            waterPhysics.stroke(aladdin.position.x, aladdin.position.z, aladdin.rotation.y, 0.85);
+          }
+        },
         onFootstep: () => {
-          if (!flying && body.grounded && horizSpeed > 3.4) {
+          if (!flying && !grassyGround && body.grounded && inWaterMode === 'dry' && horizSpeed > 3.4) {
             skyAtmo.spawnDust(aladdin.position.x, aladdin.position.y, aladdin.position.z, 1, false);
           }
-          if (!flying && body.grounded && inWaterMode === 'dry') {
+          if (!flying && !grassyGround && body.grounded && inWaterMode === 'dry') {
             footprints.step(
               aladdin.position.x,
               aladdin.position.y,
@@ -6284,7 +6361,7 @@ export async function createOpenWorld(
       );
 
       // Inside Lion Cave: prevent camera from clipping outside dome walls or being occluded by gold mound / lamp pedestal
-      if (aladdin.position.x > 64 && aladdin.position.y < 14) {
+      if (isInLionCaveArea(aladdin.position.x, aladdin.position.z) && aladdin.position.y < 14) {
         const focusX = aladdin.position.x;
         const focusY = aladdin.position.y + 1.35;
         const focusZ = aladdin.position.z;
@@ -6334,6 +6411,8 @@ export async function createOpenWorld(
     },
     dispose: () => {
       worldDisposed = true;
+      oasisVegetation.dispose();
+      waterPhysics.dispose();
       heightField.dispose();
       if (activeHeightField === heightField) activeHeightField = null;
       restoreDistanceLod();

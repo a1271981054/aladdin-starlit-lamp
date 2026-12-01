@@ -25,9 +25,30 @@ export interface MinimapState {
   pins: WorldPin[];
 }
 
-const fullLabelOffsets: Record<string, readonly [number, number]> = {
-  bazaar: [35, 27], terrace: [-48, -17], cave: [53, -24], sky: [42, 24], harbor: [44, -24]
+interface LabelBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface DrawnPin {
+  pin: WorldPin;
+  x: number;
+  y: number;
+  label?: LabelBox;
+}
+
+const preferredLabelSide: Record<string, readonly [number, number]> = {
+  bazaar: [-1.2, 1.2], terrace: [-1, 0], cave: [1, 0], sky: [1, 1], harbor: [0, 1]
 };
+const labelSides = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+const labelOffsets = [1, 1.4, 1.9].flatMap((reach) => labelSides.map(([dx, dy]) => [dx * reach, dy * reach]));
+
+function overlaps(a: LabelBox, b: LabelBox): boolean {
+  return a.x < b.x + b.width + 3 && a.x + a.width + 3 > b.x &&
+    a.y < b.y + b.height + 3 && a.y + a.height + 3 > b.y;
+}
 
 /** Heading-up local map and north-up world map using the same atlas. */
 export class WorldMapRenderer {
@@ -38,6 +59,12 @@ export class WorldMapRenderer {
   private readonly atlasArtwork = new Image();
   private atlas: HTMLCanvasElement | null = null;
   private lastMiniKey = '';
+  private fullZoom = 1;
+  private fullCenterX = 0;
+  private fullCenterZ = 0;
+  private fullMapState: MinimapState | null = null;
+  private fullHighlight: string | null = null;
+  private drawnPins: DrawnPin[] = [];
 
   constructor(miniCanvas: HTMLCanvasElement, fullCanvas: HTMLCanvasElement) {
     this.miniCanvas = miniCanvas;
@@ -47,6 +74,7 @@ export class WorldMapRenderer {
     this.atlasArtwork.addEventListener('load', () => {
       this.atlas = null;
       this.lastMiniKey = '';
+      if (this.fullMapState) this.renderFullMap(this.fullMapState, this.fullHighlight);
     }, { once: true });
     this.atlasArtwork.src = './ui/world-map-image2.webp';
   }
@@ -57,16 +85,39 @@ export class WorldMapRenderer {
     return this.atlas;
   }
 
-  private fullProjection() {
-    const { width, height } = this.fullCanvas;
-    const size = Math.min(width, height) - 34;
-    const left = (width - size) / 2;
-    const top = (height - size) / 2;
-    const scale = size / (ATLAS_EDGE * 2);
-    return {
-      left, top, size,
-      toPixel: (x: number, z: number): [number, number] => [left + (x + ATLAS_EDGE) * scale, top + (z + ATLAS_EDGE) * scale]
-    };
+  private fullFit(width: number, height: number): number {
+    return Math.max(1, Math.min(width, height) - 20) / (ATLAS_EDGE * 2);
+  }
+
+  resetFullView(): void {
+    this.fullZoom = 1;
+    this.fullCenterX = 0;
+    this.fullCenterZ = 0;
+  }
+
+  transformFullMap(from: readonly [number, number], to: readonly [number, number], zoom: number): boolean {
+    const width = this.fullCanvas.clientWidth;
+    const height = this.fullCanvas.clientHeight;
+    if (!width || !height) return false;
+    const fit = this.fullFit(width, height);
+    const oldScale = fit * this.fullZoom;
+    const nextZoom = Math.max(1, Math.min(4.5, this.fullZoom * zoom));
+    const nextScale = fit * nextZoom;
+    // Convert the original anchor to world space, then keep it under the new midpoint.
+    const nextX = this.fullCenterX + (from[0] - 0.5) * width / oldScale - (to[0] - 0.5) * width / nextScale;
+    const nextZ = this.fullCenterZ + (from[1] - 0.5) * height / oldScale - (to[1] - 0.5) * height / nextScale;
+    const clampedX = this.clampMapCenter(nextX, width, nextScale);
+    const clampedZ = this.clampMapCenter(nextZ, height, nextScale);
+    const changed = nextZoom !== this.fullZoom || clampedX !== this.fullCenterX || clampedZ !== this.fullCenterZ;
+    this.fullZoom = nextZoom;
+    this.fullCenterX = clampedX;
+    this.fullCenterZ = clampedZ;
+    return changed;
+  }
+
+  private clampMapCenter(center: number, span: number, scale: number): number {
+    const limit = Math.max(0, ATLAS_EDGE - span / (2 * scale));
+    return Math.max(-limit, Math.min(limit, center));
   }
 
   private drawPlayerArrow(ctx: CanvasRenderingContext2D, px: number, py: number, rotRad: number, radius: number): void {
@@ -228,7 +279,7 @@ export class WorldMapRenderer {
     ctx.save();
     ctx.translate(cx, cy);
 
-    ctx.fillStyle = 'rgba(10, 15, 34, 0.72)';
+    ctx.fillStyle = 'rgba(10, 15, 34, 0.6)';
     ctx.strokeStyle = 'rgba(255, 214, 130, 0.65)';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -293,48 +344,43 @@ export class WorldMapRenderer {
   }
 
   renderFullMap(state: MinimapState, highlightPinId: string | null = null): void {
-    const w = this.fullCanvas.width;
-    const h = this.fullCanvas.height;
-    const ctx = this.fullCtx;
-    const { left, top, size, toPixel: toPx } = this.fullProjection();
-    ctx.fillStyle = '#29252a';
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(this.getAtlas(), left, top, size, size);
-    ctx.strokeStyle = '#cea570';
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(left, top, size, size);
+    const w = this.fullCanvas.clientWidth;
+    const h = this.fullCanvas.clientHeight;
+    if (!w || !h) return;
+    this.fullMapState = state;
+    this.fullHighlight = highlightPinId;
 
-    const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, h * 0.34, w * 0.5, h * 0.5, w * 0.66);
-    vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(16,10,5,0.42)');
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, w, h);
-
-    // Inset antique-gold cartographer double frame & corner diamonds
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255, 218, 138, 0.52)';
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(10, 10, w - 20, h - 20);
-    ctx.strokeStyle = 'rgba(255, 218, 138, 0.24)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(15, 15, w - 30, h - 30);
-    const corners: Array<[number, number]> = [
-      [10, 10],
-      [w - 10, 10],
-      [10, h - 10],
-      [w - 10, h - 10]
-    ];
-    ctx.fillStyle = '#ffe196';
-    for (const [cx, cy] of corners) {
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - 4.5);
-      ctx.lineTo(cx + 4.5, cy);
-      ctx.lineTo(cx, cy + 4.5);
-      ctx.lineTo(cx - 4.5, cy);
-      ctx.closePath();
-      ctx.fill();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bufferWidth = Math.round(w * dpr);
+    const bufferHeight = Math.round(h * dpr);
+    if (this.fullCanvas.width !== bufferWidth || this.fullCanvas.height !== bufferHeight) {
+      this.fullCanvas.width = bufferWidth;
+      this.fullCanvas.height = bufferHeight;
     }
-    ctx.restore();
+    const ctx = this.fullCtx;
+    ctx.setTransform(bufferWidth / w, 0, 0, bufferHeight / h, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const scale = this.fullFit(w, h) * this.fullZoom;
+    this.fullCenterX = this.clampMapCenter(this.fullCenterX, w, scale);
+    this.fullCenterZ = this.clampMapCenter(this.fullCenterZ, h, scale);
+    const toPx = (x: number, z: number): [number, number] => [
+      w * 0.5 + (x - this.fullCenterX) * scale,
+      h * 0.5 + (z - this.fullCenterZ) * scale
+    ];
+    const [left, top] = toPx(-ATLAS_EDGE, -ATLAS_EDGE);
+    const size = 2 * ATLAS_EDGE * scale;
+    const atlas = this.getAtlas();
+    ctx.fillStyle = 'rgba(9, 17, 37, 0.6)';
+    ctx.fillRect(0, 0, w, h);
+    const textureSize = Math.max(w, h);
+    ctx.globalAlpha = 0.13;
+    ctx.drawImage(atlas, (w - textureSize) / 2, (h - textureSize) / 2, textureSize, textureSize);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(atlas, left, top, size, size);
+    ctx.strokeStyle = '#c4a574';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(left, top, size, size);
 
     const [ux, uy] = toPx(state.playerX, state.playerZ);
 
@@ -342,9 +388,9 @@ export class WorldMapRenderer {
     if (typeof state.objectiveX === 'number' && typeof state.objectiveZ === 'number') {
       const [qx, qy] = toPx(state.objectiveX, state.objectiveZ);
       ctx.save();
-      ctx.setLineDash([7, 6]);
+      ctx.setLineDash([5, 4]);
       ctx.strokeStyle = 'rgba(255, 224, 132, 0.78)';
-      ctx.lineWidth = 2.4;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(ux, uy);
       ctx.lineTo(qx, qy);
@@ -359,110 +405,39 @@ export class WorldMapRenderer {
       ctx.translate(sx, sy);
       ctx.fillStyle = 'rgba(255, 233, 110, 0.26)';
       ctx.beginPath();
-      ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+      ctx.arc(0, 0, 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#ffe96e';
       ctx.strokeStyle = '#332005';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.moveTo(0, -6.5);
-      ctx.lineTo(5, 0);
-      ctx.lineTo(0, 6.5);
-      ctx.lineTo(-5, 0);
+      ctx.moveTo(0, -4);
+      ctx.lineTo(3, 0);
+      ctx.lineTo(0, 4);
+      ctx.lineTo(-3, 0);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.restore();
     }
 
-    for (const pin of state.pins) {
-      const [lx, ly] = toPx(pin.x, pin.z);
-      const highlighted = pin.id === highlightPinId;
-
-      if (highlighted) {
-        ctx.save();
-        ctx.strokeStyle = '#4ef2ff';
-        ctx.lineWidth = 3;
-        ctx.fillStyle = 'rgba(78, 242, 255, 0.22)';
-        ctx.beginPath();
-        ctx.arc(lx, ly, 16.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Soft drop shadow + gold collar + jewel pin core
-      ctx.fillStyle = 'rgba(8, 6, 4, 0.45)';
-      ctx.beginPath();
-      ctx.ellipse(lx, ly + 4, 11, 5.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#fff3d1';
-      ctx.strokeStyle = '#6b4714';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(lx, ly, 11.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = pin.color;
-      ctx.beginPath();
-      ctx.arc(lx, ly, 8.2, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-      ctx.beginPath();
-      ctx.arc(lx - 2.6, ly - 2.6, 2.3, 0, Math.PI * 2);
-      ctx.fill();
-
-      const labelText = pin.label;
-      ctx.font = 'bold 15px "PingFang SC", "Noto Sans SC", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const tw = ctx.measureText(labelText).width;
-      const pillW = tw + 22;
-      const pillH = 26;
-      const [offsetX, offsetY] = fullLabelOffsets[pin.id] ?? [0, -27];
-      const pillX = Math.max(16 + pillW * 0.5, Math.min(w - 16 - pillW * 0.5, lx + offsetX));
-      const pillY = Math.max(16 + pillH * 0.5, Math.min(h - 16 - pillH * 0.5, ly + offsetY));
-      if (offsetX) {
-        ctx.strokeStyle = 'rgba(255, 216, 153, 0.65)';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.moveTo(lx, ly);
-        ctx.lineTo(pillX, pillY);
-        ctx.stroke();
-      }
-
-      ctx.fillStyle = highlighted ? 'rgba(15, 29, 64, 0.96)' : 'rgba(11, 17, 38, 0.9)';
-      ctx.strokeStyle = highlighted ? '#4ef2ff' : 'rgba(255, 214, 130, 0.78)';
-      ctx.lineWidth = highlighted ? 2 : 1.5;
-      ctx.beginPath();
-      ctx.roundRect(pillX - pillW * 0.5, pillY - pillH * 0.5, pillW, pillH, 13);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = highlighted ? '#ffffff' : '#fff3d4';
-      ctx.fillText(labelText, pillX, pillY + 0.5);
-    }
-
     if (typeof state.objectiveX === 'number' && typeof state.objectiveZ === 'number') {
       const [qx, qy] = toPx(state.objectiveX, state.objectiveZ);
       ctx.save();
       ctx.strokeStyle = '#ffd15c';
-      ctx.lineWidth = 3.2;
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(qx, qy, 17.5, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(255, 236, 170, 0.72)';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(qx, qy, 23, 0, Math.PI * 2);
+      ctx.arc(qx, qy, 11, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    this.drawCompassRose(ctx, w - 52, 52, 24);
+    this.drawAtlasPins(state.pins.map((pin) => {
+      const [x, y] = toPx(pin.x, pin.z);
+      return { pin, x, y };
+    }), w, h, ux, uy, highlightPinId);
+
+    this.drawCompassRose(ctx, w - 27, 27, 18);
 
     // Bright cyan halo under Aladdin's directional marker
     const halo = ctx.createRadialGradient(ux, uy, 2, ux, uy, 22);
@@ -472,19 +447,75 @@ export class WorldMapRenderer {
     ctx.beginPath();
     ctx.arc(ux, uy, 22, 0, Math.PI * 2);
     ctx.fill();
-    this.drawPlayerArrow(ctx, ux, uy, -state.playerYaw + Math.PI, 13.5);
+    this.drawPlayerArrow(ctx, ux, uy, -state.playerYaw + Math.PI, 9);
   }
 
-  hitTestFullMapPin(u: number, v: number, pins: WorldPin[]): WorldPin | null {
+  private drawAtlasPins(pins: DrawnPin[], w: number, h: number, playerX: number, playerY: number, highlight: string | null): void {
+    const ctx = this.fullCtx;
+    this.drawnPins = pins.filter(({ x, y }) => x >= 0 && x <= w && y >= 0 && y <= h);
+    const reserved: LabelBox[] = this.drawnPins.map(({ x, y }) => ({ x: x - 7, y: y - 7, width: 14, height: 14 }));
+    reserved.push({ x: playerX - 10, y: playerY - 10, width: 20, height: 20 });
+    reserved.push({ x: w - 48, y: 6, width: 42, height: 42 });
+    reserved.push({ x: 6, y: h - 49, width: 125, height: 43 });
+    reserved.push({ x: 6, y: 6, width: 103, height: 24 });
+    reserved.push({ x: w - 134, y: h - 34, width: 128, height: 28 });
+    ctx.font = '700 12px "PingFang SC", "Noto Sans SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const item of this.drawnPins) {
+      const { pin, x, y } = item;
+      const highlighted = pin.id === highlight;
+      const width = Math.ceil(ctx.measureText(pin.label).width) + 14;
+      const height = 20;
+      const sides = [preferredLabelSide[pin.id] ?? [0, -1], ...labelOffsets];
+      for (const [dx, dy] of sides) {
+        const box = {
+          x: x - width / 2 + dx * (width / 2 + 10),
+          y: y - height / 2 + dy * (height / 2 + 10),
+          width, height
+        };
+        if (box.x < 6 || box.y < 6 || box.x + width > w - 6 || box.y + height > h - 6 ||
+          reserved.some((area) => overlaps(area, box))) continue;
+        item.label = box;
+        reserved.push(box);
+        ctx.strokeStyle = 'rgba(255, 237, 192, 0.82)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(box.x + width / 2, box.y + height / 2);
+        ctx.stroke();
+        ctx.fillStyle = highlighted ? 'rgba(13, 57, 78, 0.6)' : 'rgba(9, 16, 35, 0.6)';
+        ctx.strokeStyle = highlighted ? '#73f3ff' : 'rgba(255, 225, 165, 0.8)';
+        ctx.beginPath();
+        ctx.roundRect(box.x, box.y, width, height, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fff4db';
+        ctx.fillText(pin.label, box.x + width / 2, box.y + height / 2 + 0.5);
+        break;
+      }
+    }
+    for (const { pin, x, y } of this.drawnPins) {
+      const highlighted = pin.id === highlight;
+      ctx.fillStyle = pin.color;
+      ctx.strokeStyle = highlighted ? '#80f9ff' : '#fff1cd';
+      ctx.lineWidth = highlighted ? 2.5 : 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, highlighted ? 8 : 5.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  hitTestFullMapPin(u: number, v: number): WorldPin | null {
+    if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+    const px = u * this.fullCanvas.clientWidth;
+    const py = v * this.fullCanvas.clientHeight;
     let best: WorldPin | null = null;
-    let bestD = 26;
-    const { toPixel } = this.fullProjection();
-    const px = u * this.fullCanvas.width;
-    const py = v * this.fullCanvas.height;
-    for (const pin of pins) {
-      const [x, y] = toPixel(pin.x, pin.z);
-      const [offsetX, offsetY] = fullLabelOffsets[pin.id] ?? [0, -27];
-      const d = Math.min(Math.hypot(px - x, py - y), Math.hypot(px - x - offsetX, py - y - offsetY) + 7);
+    let bestD = 13;
+    for (const { pin, x, y, label } of this.drawnPins) {
+      if (label && px >= label.x && px <= label.x + label.width && py >= label.y && py <= label.y + label.height) return pin;
+      const d = Math.hypot(px - x, py - y);
       if (d < bestD) {
         bestD = d;
         best = pin;

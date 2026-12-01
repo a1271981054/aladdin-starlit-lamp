@@ -11,7 +11,7 @@ export const PALACE_COURT = { x: 0, z: -67.5, width: 46, depth: 37, y: 2.8 };
 export const TERRACE_COURT = { x: -48, z: -10, width: 24, depth: 24, y: 3.2 };
 export const RUINS_COURT = { x: -105, z: -86, width: 24, depth: 30, y: 1.45 };
 export const CARAVAN_GATE = { x: -0.25, z: 29.9, width: 10.8, height: 5.4, depth: 1.35 };
-export const OASIS_POOL = { x: 42, z: 18, radius: 10.6, surfaceY: -0.04, depth: 1.18 };
+export const OASIS_POOL = { x: 42, z: 18, radius: 10.6, surfaceY: -0.04, depth: 2.15 };
 export const HARBOR_SEA = { x: 0, z: 158, radius: 60, surfaceY: -0.32, depth: 2.05 };
 
 export const DISTRICT_PATHS: readonly DistrictPath[] = [
@@ -83,18 +83,26 @@ export const GROVES: readonly Grove[] = [
   { x: 16.8, z: -5.7, radius: 3.3, model: 'tree_olive_courtyard', height: 4.6 },
   { x: -11.7, z: 22.2, radius: 3.8, model: 'desert_palm', height: 5.1 },
   { x: 37.0, z: 5.2, radius: 3.6, model: 'tree_date_palm_tall', height: 5.9 },
+  { x: 32.1, z: 3.0, radius: 3.4, model: 'desert_palm', height: 5.25 },
+  { x: 44.8, z: 3.8, radius: 3.9, model: 'tree_date_palm_tall', height: 6.9 },
+  { x: 49.3, z: 6.3, radius: 3.4, model: 'desert_palm', height: 4.8 },
+  { x: 28.9, z: 7.5, radius: 3.8, model: 'tree_olive_courtyard', height: 4.1 },
+  { x: 59.7, z: 8.2, radius: 4.3, model: 'tree_date_palm_tall', height: 6.7 },
+  { x: 61.4, z: 15.0, radius: 3.8, model: 'desert_palm', height: 5.35 },
+  { x: 62.3, z: 21.7, radius: 4.1, model: 'tree_date_palm_tall', height: 6.1 },
   { x: 57.9, z: 28.5, radius: 4.4, model: 'tree_date_palm_tall', height: 6.45 },
+  { x: 62.4, z: 31.4, radius: 3.9, model: 'tree_olive_courtyard', height: 4.85 },
+  { x: 57.6, z: 37.3, radius: 4.2, model: 'desert_palm', height: 5.5 },
   { x: 36.6, z: 35.4, radius: 3.6, model: 'desert_palm', height: 5.7 },
+  { x: 35.3, z: 37.7, radius: 3.5, model: 'tree_olive_courtyard', height: 4.7 },
+  { x: 46.2, z: 43.8, radius: 4.0, model: 'tree_date_palm_tall', height: 6.3 },
+  { x: 30.6, z: 34.4, radius: 3.7, model: 'desert_palm', height: 4.9 },
   { x: 26.5, z: 42.3, radius: 3.8, model: 'tree_acacia_desert', height: 4.85 },
-  { x: -15.0, z: 30.8, radius: 4.15, model: 'desert_palm', height: 5.6 },
-  { x: 15.8, z: 32.4, radius: 3.6, model: 'desert_palm', height: 5.8 },
-  { x: 17.8, z: 65.8, radius: 3.7, model: 'tree_date_palm_tall', height: 5.9 },
-  { x: 14.2, z: 68.8, radius: 3.3, model: 'desert_palm', height: 4.45 },
+  { x: 15.8, z: 32.4, radius: 3.6, model: 'tree_acacia_desert', height: 4.15 },
+  { x: 17.8, z: 65.8, radius: 3.7, model: 'tree_acacia_desert', height: 4.25 },
   { x: 9.6, z: 75.2, radius: 3.35, model: 'tree_acacia_desert', height: 4.45 },
-  { x: -10.8, z: 50.8, radius: 3.2, model: 'tree_acacia_desert', height: 4.8 },
   { x: -27.5, z: 58.0, radius: 3.9, model: 'tree_acacia_desert', height: 4.5 },
   { x: -42.0, z: -29.4, radius: 3.4, model: 'tree_olive_courtyard', height: 4.0 },
-  { x: -65.7, z: -30.6, radius: 4.2, model: 'tree_acacia_desert', height: 4.4 },
   { x: -84.7, z: -52.0, radius: 4.0, model: 'tree_acacia_desert', height: 4.2 },
   { x: -13, z: -57.2, radius: 3.15, model: 'tree_olive_courtyard', height: 4.45 },
   { x: -13, z: -67.4, radius: 3.1, model: 'tree_olive_courtyard', height: 4.0 },

@@ -54,6 +54,7 @@ export interface CharacterBody {
   landImpact: number;
   stamina: number;
   staminaExhausted: boolean;
+  staminaRestDelay: number;
   justPivoted: boolean;
   justLanded: boolean;
   justJumped: boolean;
@@ -82,6 +83,7 @@ export function createCharacterBody(radius = 0.48): CharacterBody {
     landImpact: 0,
     stamina: 1,
     staminaExhausted: false,
+    staminaRestDelay: 0,
     justPivoted: false,
     justLanded: false,
     justJumped: false,
@@ -228,10 +230,17 @@ export function stepCharacterPhysics(
 
   const { mode, move, mag } = input.getDesiredSpeedMode();
 
-  // Continuous sprint: the HUD no longer shows a stamina rail, so auto-sprint stays on.
-  const effectiveMode = mode;
-  body.stamina = 1;
-  body.staminaExhausted = false;
+  const sprinting = !swimming && mode === 'sprint' && !body.staminaExhausted;
+  if (sprinting || (swimming && mag > 0.05)) {
+    body.stamina = Math.max(0, body.stamina - dt * (swimming ? 0.065 : 0.16));
+    body.staminaRestDelay = 2.8;
+    if (body.stamina === 0) body.staminaExhausted = true;
+  } else if (!swimming) {
+    body.staminaRestDelay = Math.max(0, body.staminaRestDelay - dt);
+    if (body.staminaRestDelay === 0) body.stamina = Math.min(1, body.stamina + dt * 0.085);
+    if (body.stamina >= 0.28) body.staminaExhausted = false;
+  }
+  const effectiveMode = swimming ? (mag > 0.05 ? 'jog' : 'idle') : mode === 'sprint' && !sprinting ? 'jog' : mode;
 
   let targetSpeed = 0;
   if (effectiveMode === 'walk') {
@@ -241,6 +250,7 @@ export function stepCharacterPhysics(
   } else if (effectiveMode === 'sprint') {
     targetSpeed = sprintSpeed;
   }
+  if (swimming) targetSpeed *= Math.max(0.55, mag) * (body.staminaExhausted ? 0.65 : 1);
 
   let targetVx = 0;
   let targetVz = 0;
@@ -290,12 +300,12 @@ export function stepCharacterPhysics(
   const rawTurnRate = deltaYaw / Math.max(dt, 0.001);
   body.turnRate += (rawTurnRate - body.turnRate) * Math.min(1, dt * 14);
 
-  if (body.pivotTimer > 0) {
+  if (!swimming && body.pivotTimer > 0) {
     const brake = Math.exp(-9.5 * dt);
     body.vx *= brake;
     body.vz *= brake;
   } else {
-    const accel = mag > 0.05 ? (effectiveMode === 'sprint' ? 22.0 : 25.0) : 14.5;
+    const accel = swimming ? (mag > 0.05 ? 5.8 : 3.8) : mag > 0.05 ? (effectiveMode === 'sprint' ? 22.0 : 25.0) : 14.5;
     const blend = Math.min(1, accel * dt);
     body.vx += (targetVx - body.vx) * blend;
     body.vz += (targetVz - body.vz) * blend;

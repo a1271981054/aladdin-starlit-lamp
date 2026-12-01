@@ -8,6 +8,7 @@
     />
     <link rel="icon" href="data:," />
     <link rel="manifest" href="./manifest.json" />
+    <link rel="preload" as="image" href="./ui/loading-terrace.webp" />
     <meta name="theme-color" content="#080d1e" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -175,47 +176,21 @@
         </div>
       </section>
 
-      <!-- 2. Full-Bleed Storybook Loading Transition (Unboxed, Lamp Progress Rail) -->
-      <section id="loading-screen" class="overlay loading-screen hidden">
-        <div id="loading-bg" class="loading-bg"></div>
-        <div class="loading-vignette"></div>
+      <!-- 2. One illustrated loading screen for resources and the first frame -->
+      <section id="loading-screen" class="overlay loading-screen hidden" aria-labelledby="loading-title">
+        <div class="loading-bg" aria-hidden="true"></div>
+        <div class="loading-vignette" aria-hidden="true"></div>
         <div class="loading-stage">
           <div id="loading-chapter-tag" class="loading-tag">开放世界 · 阿格拉巴</div>
-          <h2 id="loading-title" class="loading-title">千夜城邦全境构建中</h2>
-          <p id="loading-quote" class="loading-quote">“云海流光与星夜正缓缓苏醒。”</p>
-          <div class="loading-rail">
-            <div class="loading-bar-wrap">
-              <div id="loading-bar" class="loading-bar"></div>
-            </div>
-            <img id="loading-lamp-thumb" src="./ui/icon_lamp.png" class="loading-lamp-thumb" alt="" draggable="false" />
+          <h2 id="loading-title" class="loading-title">正在唤醒阿格拉巴</h2>
+          <div id="loading-art" class="loading-art" role="progressbar" aria-label="游戏载入进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <img class="loading-genie" src="./ui/loading-genie.webp" alt="" draggable="false" />
+            <div class="loading-smoke" aria-hidden="true"><img src="./ui/loading-smoke.webp" alt="" draggable="false" /></div>
+            <img class="loading-lamp" src="./ui/loading-lamp.webp" alt="" draggable="false" />
           </div>
-          <div id="loading-percent" class="loading-percent" role="status">正在雕琢光影与地貌 · 0%</div>
+          <p class="loading-status"><span id="loading-percent" role="status">准备资源</span><span id="loading-value">0%</span></p>
+          <p id="loading-download" class="loading-download" aria-hidden="true"></p>
           <button id="btn-loading-home" class="loading-home hidden" type="button">返回标题页</button>
-        </div>
-      </section>
-
-      <!-- 2b. Boot Asset Preload (opening models and common textures) -->
-      <section id="asset-loading-screen" class="overlay asset-loading-screen hidden" aria-live="polite">
-        <div class="asset-loading-bg" aria-hidden="true"></div>
-        <div class="loading-vignette"></div>
-        <div class="loading-stage">
-          <div class="loading-tag">启程准备 · 星夜行囊</div>
-          <h2 class="loading-title">千夜器物与沙海纹理正在就位</h2>
-          <p class="loading-quote">“先让灯火、帆影与织纹各归其位，再推门见城。”</p>
-          <div class="loading-rail">
-            <div class="loading-bar-wrap">
-              <div id="asset-loading-bar" class="loading-bar"></div>
-            </div>
-            <img
-              id="asset-loading-lamp-thumb"
-              src="./ui/icon_lamp.png"
-              class="loading-lamp-thumb"
-              alt=""
-              draggable="false"
-            />
-          </div>
-          <div id="asset-loading-percent" class="loading-percent">正在预载千夜资源 · 0%</div>
-          <div id="asset-loading-detail" class="asset-loading-detail">模型 0/0 · 贴图 0/0</div>
         </div>
       </section>
 
@@ -231,9 +206,12 @@
               </button>
 
               <div class="hud-vitals">
-                <div id="hud-hp-wrap" class="hud-hp-wrap" title="阿拉丁生命值（靠近集市喷泉可瞬间回满）">
+                <div id="hud-hp-wrap" class="hud-hp-wrap" title="生命值与体力。离开危险后逐步恢复。">
                   <span class="utility-art" data-art="heart" aria-hidden="true"></span>
-                  <div class="hp-track"><div id="hud-hp-fill" class="hp-fill" style="width: 100%"></div></div>
+                  <div class="hud-health-tracks">
+                    <div class="hp-track"><div id="hud-hp-fill" class="hp-fill" style="width: 100%"></div></div>
+                    <div id="hud-stamina" class="hud-stamina" role="meter" aria-label="体力" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><div class="hud-stamina-fill"></div></div>
+                  </div>
                   <span id="hud-hp-text" class="hp-text">100/100</span>
                 </div>
                 <div class="hud-inventory">
@@ -252,10 +230,11 @@
                 </div>
                 <div id="hud-quest" class="hud-quest">前往集市东口拜访神秘“叔叔”</div>
               </button>
-              <button id="hud-quest-toggle" class="hud-quest-toggle" type="button" aria-label="收起当前任务" aria-expanded="true">
+              <button id="hud-quest-toggle" class="hud-quest-toggle" type="button" title="收起当前任务" aria-label="收起当前任务" aria-expanded="true" aria-controls="hud-quest-card">
                 <svg class="hud-quest-chevron" viewBox="0 0 12 12" aria-hidden="true">
                   <path d="M7.6 2.2 3.8 6l3.8 3.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
+                <img class="hud-quest-orb" src="./ui/quest-orb.webp" alt="" draggable="false" />
               </button>
             </div>
           </div>
@@ -388,9 +367,9 @@
             <span class="btn-icon-box action-art" style="--art-x: 100.0000%; --art-y: 0.0000%" aria-hidden="true"></span>
             <span id="tag-touch-carpet" class="action-tag">飞毯</span>
           </button>
-          <button id="btn-combat-mode" class="sprite-action-btn weapon-switch-btn" type="button" title="切换武器：弯刀 / 拳脚 / 秘法" aria-label="切换武器">
+          <button id="btn-combat-mode" class="sprite-action-btn weapon-switch-btn" type="button" title="切换武器：弯刀 / 拳脚 / 秘法" aria-label="切换武器" aria-describedby="combat-mode-badge">
             <img id="weapon-icon" class="weapon-switch-art" src="./ui/btn_sword.png" alt="" draggable="false" />
-            <span id="combat-mode-badge" class="action-tag">弯刀</span>
+            <span id="combat-mode-badge" class="action-tag" aria-live="polite">弯刀</span>
           </button>
           <button id="btn-touch-attack" class="sprite-action-btn action-attack" type="button" aria-label="攻击">
             <span class="btn-icon-box action-art" style="--art-x: 0.0000%; --art-y: 0.0000%" aria-hidden="true"></span>
@@ -466,55 +445,38 @@
 
       <!-- 5. World Map & Fast Travel Modal (Arabian Royal Atlas) -->
       <div id="map-modal" class="modal-overlay atlas-overlay hidden">
-        <div class="atlas-shell" role="dialog" aria-modal="true" aria-label="阿格拉巴星海舆图">
+        <div class="atlas-shell" role="dialog" aria-modal="true" aria-labelledby="atlas-title">
           <div class="atlas-header">
             <div class="atlas-brand">
-              <img class="atlas-emblem" src="./ui/btn_map.png" alt="舆图" />
-              <div class="atlas-title-group">
-                <h2 class="atlas-title">阿格拉巴星海舆图</h2>
-                <span class="atlas-subtitle">点击地标传送</span>
-              </div>
+              <img class="atlas-emblem" src="./ui/btn_map.png" alt="" />
+              <h2 id="atlas-title" class="atlas-title">阿格拉巴舆图</h2>
             </div>
             <div class="atlas-header-right">
-              <div class="atlas-stats">
-                <span class="atlas-stat-pill">
-                  <span class="utility-art inv-icon" data-art="star" aria-hidden="true"></span>
-                  <b id="map-stat-shards">0/12</b>
-                  <span class="atlas-stat-lbl">星辉</span>
-                </span>
-                <span class="atlas-stat-pill atlas-zone-pill">
-                  <i class="atlas-zone-dot"></i>
-                  <b id="map-stat-zone">集市喷泉</b>
-                </span>
-              </div>
+              <button id="btn-open-sundial" class="atlas-sundial-btn" type="button">星辰时钟</button>
               <button id="btn-close-map" class="atlas-close-btn" type="button" aria-label="关闭地图">
-                <span class="action-art atlas-close-x" style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span>
-                <span class="atlas-close-txt">关闭</span>
+                <span aria-hidden="true">×</span>
               </button>
             </div>
           </div>
           <div class="atlas-stage">
-            <div class="atlas-map-pane">
-              <div class="fullmap-wrap">
-                <canvas id="fullmap-canvas" width="960" height="540"></canvas>
-                <div class="atlas-legend" aria-hidden="true">
-                  <span><i class="lg-player"></i>当前位置</span>
-                  <span><i class="lg-quest"></i>当前目标</span>
-                  <span><i class="lg-shard"></i>星辉碎片</span>
-                </div>
+            <div class="fullmap-wrap">
+              <canvas id="fullmap-canvas" width="960" height="540" role="img" aria-label="世界地图，可双指缩放或拖动。地标也可从传送点列表选择。"></canvas>
+              <div class="atlas-zoom" role="group" aria-label="地图缩放">
+                <button id="btn-map-zoom-in" type="button" aria-label="放大地图">+</button>
+                <button id="btn-map-zoom-out" type="button" aria-label="缩小地图">−</button>
+                <button id="btn-map-reset" type="button" aria-label="还原全图">全图</button>
               </div>
+              <span class="atlas-gesture-hint" aria-hidden="true">双指或滚轮缩放</span>
+              <ul class="atlas-key" aria-label="地图图例">
+                <li><i class="atlas-key-player" aria-hidden="true"></i>位置</li>
+                <li><i class="atlas-key-target" aria-hidden="true"></i>目标</li>
+                <li><i class="atlas-key-shard" aria-hidden="true"></i>碎片</li>
+              </ul>
             </div>
-            <aside class="atlas-sidebar">
-              <div class="atlas-sidebar-head">
-                <span>✦ 地标快速传送</span>
-                <span class="atlas-sidebar-hint">轻触直达</span>
-              </div>
+            <aside class="atlas-sidebar" aria-labelledby="atlas-travel-title">
+              <h3 id="atlas-travel-title">传送点</h3>
               <div class="fast-travel-list" id="fast-travel-list"></div>
             </aside>
-          </div>
-          <div class="atlas-footer">
-            <span class="atlas-footer-hint">✦ 星象机关 · 拨动日晷即可轮转城邦昼夜</span>
-            <button id="btn-open-sundial" class="atlas-sundial-btn" type="button">✦ 拨动星辰时钟</button>
           </div>
         </div>
       </div>
