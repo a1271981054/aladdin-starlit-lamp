@@ -63,7 +63,7 @@ export const CHAPTER_METAS: Record<ChapterId, ChapterMeta> = {
   ch3c_date: {
     id: 'ch3c_date',
     tag: '第三幕 · 星夜奇缘',
-    title: '南阳台赴约 · 双人魔毯夜游',
+    title: '南庭赴约 · 双人魔毯夜游',
     quote: '“她踏上飞毯的一瞬，整座城邦的星子都为你们让开了路。”',
     backdrop: './scenes/scene_ch3_magic_carpet_sky.jpg'
   },

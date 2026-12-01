@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { loadPropMeshRaw } from '../core/modelLoader';
 import { distanceToPath, OASIS_POOL, WALKABLE_BUILDINGS } from './WorldLayout';
 
 const { smoothstep } = THREE.MathUtils;
@@ -261,15 +262,57 @@ export function createOasisVegetation(getY: GroundSampler): { group: THREE.Group
     group.add(mesh);
     return mesh;
   });
+  const modelBatches: THREE.InstancedMesh[] = [];
+  let disposed = false;
+
+  async function addPlantModel(
+    name: string, plants: Plants[], height: number, replaced?: THREE.InstancedMesh
+  ): Promise<void> {
+    if (!plants.length) return;
+    const model = await loadPropMeshRaw(name);
+    if (!model || disposed) return;
+    const bounds = new THREE.Box3().setFromObject(model, true);
+    const sourceHeight = bounds.max.y - bounds.min.y;
+    if (sourceHeight < 0.001) return;
+    const center = bounds.getCenter(new THREE.Vector3());
+    const scaleFactor = height / sourceHeight;
+    const localRandom = seededRandom(782039);
+    const matrices = plants.map(({ x, y, z, scale }) => {
+      dummy.position.set(x, y - 0.028, z);
+      dummy.rotation.y = localRandom() * Math.PI * 2;
+      dummy.scale.setScalar(scale * scaleFactor);
+      dummy.updateMatrix();
+      return dummy.matrix.clone();
+    });
+    const toFoot = new THREE.Matrix4().makeTranslation(-center.x, -bounds.min.y, -center.z);
+    const placement = new THREE.Matrix4();
+    model.traverse((part) => {
+      if (!(part instanceof THREE.Mesh)) return;
+      const local = toFoot.clone().multiply(part.matrixWorld);
+      const instances = new THREE.InstancedMesh(part.geometry, part.material, plants.length);
+      instances.name = name;
+      instances.receiveShadow = true;
+      matrices.forEach((matrix, index) => instances.setMatrixAt(index, placement.multiplyMatrices(matrix, local)));
+      instances.computeBoundingSphere();
+      group.add(instances);
+      modelBatches.push(instances);
+    });
+    if (replaced && modelBatches.some((batch) => batch.name === name)) replaced.visible = false;
+  }
+
+  void addPlantModel('oasis_groundcover_v30', grass.filter((_, index) => index % 25 === 0), 0.32);
+  void addPlantModel('oasis_sedge_v30', sedges.filter((_, index) => index % 3 === 0), 0.82, batches[1]);
 
   return {
     group,
     dispose() {
+      disposed = true;
       group.removeFromParent();
       for (const batch of batches) {
         batch.geometry.dispose();
         batch.dispose();
       }
+      for (const batch of modelBatches) batch.dispose();
       material.dispose();
     }
   };

@@ -5,6 +5,9 @@ import { loadEnvModel } from '../core/modelLoader';
 import { createCarvedStonePBR } from '../core/textures';
 import type { WindSwayTarget } from './SkyAndAtmosphere';
 import type { GroundHeightField } from './GroundHeightField';
+import { addHarborPier } from './PierDetails';
+import { loadFittedScenePart } from './SceneModelFit';
+import { sampleWalkableLandmarkFloor } from './WalkableLandmarkArt';
 import { HARBOR_SEA, RUINS_COURT } from './WorldLayout';
 import {
   CANYON_ANCHOR,
@@ -12,7 +15,6 @@ import {
   HARBOR_ANCHOR,
   RUINS_ANCHOR,
   SKY_ISLES,
-  SKY_SHRINE,
   analyticGroundY
 } from './WorldTerrain';
 
@@ -34,6 +36,7 @@ export interface RegionDeps {
   makeWater: (radius: number) => THREE.Group;
   /** Optional point-light registration for day/night lantern culling. */
   registerLantern?: (light: THREE.PointLight, baseIntensity: number) => void;
+  registerIslandFloor: (id: string, sample: (x: number, z: number) => number) => void;
   makePointLight: (color: number, intensity: number, distance: number) => THREE.PointLight;
 }
 
@@ -127,8 +130,10 @@ function groundAt(x: number, z: number): number {
   return analyticGroundY(x, z);
 }
 
-function pushBoxCollider(colliders: ColliderBox[], x: number, z: number, halfX: number, halfZ: number, maxY: number, minY?: number): void {
-  colliders.push({ minX: x - halfX, maxX: x + halfX, minZ: z - halfZ, maxZ: z + halfZ, maxY, minY });
+function pushBoxCollider(colliders: ColliderBox[], x: number, z: number, halfX: number, halfZ: number, maxY: number, minY?: number): ColliderBox {
+  const collider = { minX: x - halfX, maxX: x + halfX, minZ: z - halfZ, maxZ: z + halfZ, maxY, minY };
+  colliders.push(collider);
+  return collider;
 }
 
 /* ====================================================================== *
@@ -178,6 +183,46 @@ function addShipHullColliders(holder: THREE.Group, worldColliders: ColliderBox[]
   });
 }
 
+function addHarborQuayApproaches(group: THREE.Group, deps: RegionDeps, material: THREE.Material): void {
+  const { quay } = HARBOR_ANCHOR;
+  const quayEdgeZ = quay.z - quay.depth / 2;
+  const approaches = [
+    { x: 0.9, width: 8.4, length: 4.75 },
+    { x: 17.5, width: 6.2, length: 4.2 }
+  ];
+  let curbStart = quay.x - quay.width / 2;
+  function addCurb(end: number): void {
+    pushBoxCollider(deps.colliders, (curbStart + end) * 0.5, quayEdgeZ,
+      (end - curbStart) * 0.5, 0.055, quay.y, quay.y - 0.7);
+  }
+
+  for (const approach of approaches) {
+    const startZ = quayEdgeZ - approach.length;
+    const centerZ = (startZ + quayEdgeZ) * 0.5;
+    const minX = approach.x - approach.width / 2;
+    const maxX = approach.x + approach.width / 2;
+    const top = (x: number, z: number): number => THREE.MathUtils.lerp(
+      groundAt(x, startZ) + 0.012, quay.y, (z - startZ) / approach.length
+    );
+    const geometry = new THREE.BoxGeometry(approach.width, 1, approach.length, 8, 1, 1);
+    const positions = geometry.getAttribute('position');
+    for (let i = 0; i < positions.count; i++) {
+      const x = approach.x + positions.getX(i);
+      const z = centerZ + positions.getZ(i);
+      positions.setY(i, positions.getY(i) > 0 ? top(x, z) : groundAt(x, z) - 0.13);
+    }
+    geometry.computeVertexNormals();
+    const ramp = mesh(geometry, material, approach.x, 0, centerZ);
+    ramp.name = 'harbor-quay-access-ramp';
+    group.add(ramp);
+    deps.heightField.registerPlatform(minX, maxX, startZ, quayEdgeZ, top);
+    // The ungraded edges retain the original raised stone face.
+    addCurb(minX);
+    curbStart = maxX;
+  }
+  addCurb(quay.x + quay.width / 2);
+}
+
 export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
   const m = mats();
   const group = new THREE.Group();
@@ -189,17 +234,11 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
   sea.position.set(HARBOR_SEA.x, HARBOR_SEA.surfaceY, HARBOR_SEA.z);
   group.add(sea);
 
-  // One small headland outside the quay. Its baked waterline sits below the sea surface.
-  const headland = new THREE.Group();
-  headland.position.set(43, -2.7, 122);
-  headland.rotation.y = Math.PI;
-  group.add(headland);
-  artInto(headland, 'terrain_harbor_coast', 6.1, () => new THREE.Group());
-
   // Quay platform + shallow beach steps
   const quay = HARBOR_ANCHOR.quay;
   group.add(mesh(new THREE.BoxGeometry(quay.width, 0.7, quay.depth), m.marble, quay.x, quay.y - 0.35, quay.z));
   const quayTopY = quay.y;
+  addHarborQuayApproaches(group, deps, m.sandstone);
   for (let i = 0; i < 4; i++) {
     const stepY = 0.02 - i * 0.06;
     const stepZ = 114 + i * 1.6;
@@ -213,22 +252,7 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
     pushBoxCollider(deps.colliders, i * 9, 112.5, 0.6, 0.6, 1.5);
   }
 
-  const pier = HARBOR_ANCHOR.pier;
-  const pierLength = pier.maxZ - pier.minZ;
-  const boardwalk = mesh(new THREE.BoxGeometry(pier.halfWidth * 2, 0.26, pierLength), m.wood,
-    pier.x, quayTopY - 0.13, (pier.minZ + pier.maxZ) * 0.5);
-  boardwalk.name = 'harbor_boardwalk';
-  group.add(boardwalk);
-  for (let z = pier.minZ + 2; z < pier.maxZ; z += 4.3) {
-    for (const side of [-1, 1]) {
-      group.add(mesh(new THREE.CylinderGeometry(0.18, 0.23, 2.0, 6), m.wood,
-        pier.x + side * (pier.halfWidth - 0.22), 0.13, z));
-    }
-  }
-  const dockKiosk = new THREE.Group();
-  dockKiosk.position.set(25, quayTopY - 0.04, 104.5);
-  group.add(dockKiosk);
-  artInto(dockKiosk, 'harbor_wooden_pier', 3.6, () => new THREE.Group());
+  addHarborPier(group, deps.heightField, deps.circles, analyticGroundY, m.wood, m.sandstone);
 
   // Two dhow trade ships
   for (const [idx, anchor] of [HARBOR_ANCHOR.shipA, HARBOR_ANCHOR.shipB].entries()) {
@@ -286,23 +310,6 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
   deps.registerLantern?.(beam, 26);
   pushBoxCollider(deps.colliders, HARBOR_ANCHOR.lighthouse.x, HARBOR_ANCHOR.lighthouse.z, 2.7, 2.7, quayTopY + 12.6);
 
-  // Cargo crates / barrels along the quay
-  const crateMat = new THREE.MeshStandardMaterial({ color: 0x8a5a30, roughness: 0.85 });
-  const crateSpots: Array<[number, number, number]> = [
-    [24, 108, 0.3],
-    [22, 110, -0.4],
-    [-21, 106, 0.9],
-    [-23, 108, 0.2],
-    [26, 107, 0.6],
-    [-19, 108, -0.3]
-  ];
-  for (const [cx, cz, ry] of crateSpots) {
-    const size = 1.1 + ((cx * 13 + cz * 7) % 5) * 0.12;
-    const c = mesh(new THREE.BoxGeometry(size, size, size), crateMat, cx, quayTopY + size * 0.5, cz, ry);
-    group.add(c);
-    pushBoxCollider(deps.colliders, cx, cz, size * 0.6, size * 0.6, quayTopY + size);
-  }
-
   // Harbour market stalls + lanterns
   for (const [sx, sz, ry] of [[-12, 98.5, 0], [7.8, 102, Math.PI]] as Array<[number, number, number]>) {
     const holder = new THREE.Group();
@@ -322,9 +329,8 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
   }
 
   const quayHouses = [
-    { x: -29.6, z: 97.2, height: 5.2, yaw: 0 },
-    { x: -29.6, z: 103.0, height: 5.3, yaw: 0 },
-    { x: 29, z: 99.7, height: 5.6, yaw: Math.PI }
+    { x: -29.1, z: 98, height: 5.2, yaw: 0 },
+    { x: -23, z: 98, height: 5.3, yaw: 0 }
   ];
   for (const house of quayHouses) {
     const holder = new THREE.Group();
@@ -336,7 +342,7 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
 
   // Tall date palms lining the quay (tree_date_palm_tall, GLB-first)
   const harbourPalms: Array<[number, number, number]> = [
-    [-21, 98, 6.8],
+    [-29, 108.6, 6.8],
     [-12, 109, 6.0],
     [10, 110, 6.4],
     [30, 108, 6.6]
@@ -401,7 +407,6 @@ export function buildCrescentHarbor(deps: RegionDeps): THREE.Group {
   const heightField = deps.heightField;
   heightField.registerPlatform(quay.x - quay.width / 2, quay.x + quay.width / 2,
     quay.z - quay.depth / 2, quay.z + quay.depth / 2, quayTopY);
-  heightField.registerPlatform(pier.x - pier.halfWidth, pier.x + pier.halfWidth, pier.minZ, pier.maxZ, quayTopY);
 
   group.userData.update = (elapsed: number) => {
     beam.intensity = 6 + Math.sin(elapsed * 1.4) * 4;
@@ -418,6 +423,28 @@ export function buildCrimsonCanyon(deps: RegionDeps): THREE.Group {
   const group = new THREE.Group();
   group.name = 'region_canyon';
   group.userData.regionId = 'canyon';
+
+  // The short stair joins the low end of the canyon approach; the wall holds the slope beside it.
+  const approach = { minX: -68.45, maxX: -65.95, z: 60.6, width: 4.65 };
+  const lower = deps.heightField.getY(approach.minX, approach.z);
+  const upper = deps.heightField.getY(approach.maxX, approach.z);
+  const rise = (upper - lower + 0.025) / (0.935 - 0.26);
+  if (rise > 0.05) {
+    const stairRun = approach.maxX - approach.minX;
+    const y = lower - rise * 0.26 + 0.025;
+    void loadFittedScenePart('desert_short_stairs_v30', stairRun, rise, approach.width, Math.PI).then((art) => {
+      if (!art || !group.parent) return;
+      art.position.set((approach.minX + approach.maxX) / 2, y, approach.z);
+      group.add(art);
+      group.updateMatrixWorld(true);
+      deps.heightField.registerPlatform(approach.minX, approach.maxX, approach.z - 2.1, approach.z + 2.1,
+        sampleWalkableLandmarkFloor(art));
+    });
+  }
+  const wall = new THREE.Group();
+  wall.position.set(-64.8, groundAt(-65.5, 66.1) - 0.18, 66.1);
+  group.add(wall);
+  artInto(wall, 'canyon_retaining_wall_v30', 1.78, () => new THREE.Group());
 
   for (const [wx, wz, wh, ry] of CANYON_WALLS) {
     const holder = new THREE.Group();
@@ -467,17 +494,45 @@ export function buildCrimsonCanyon(deps: RegionDeps): THREE.Group {
     return fb;
   });
   const fireLight = deps.makePointLight(0xff8a3c, 18, 26);
-  fireLight.position.set(CANYON_ANCHOR.camp.x - 1, -2.2, CANYON_ANCHOR.camp.z - 1);
+  const fireX = CANYON_ANCHOR.camp.x - 1;
+  const fireZ = CANYON_ANCHOR.camp.z - 1;
+  fireLight.position.set(fireX, deps.heightField.getY(fireX, fireZ) + 0.9, fireZ);
   group.add(fireLight);
 
-  // Giant bones scattered on the canyon floor
-  for (let i = 0; i < 7; i++) {
-    const ang = (i / 7) * Math.PI * 2 + 0.4;
-    const bx = CANYON_ANCHOR.floor.x + Math.cos(ang) * (12 + (i % 3) * 5);
-    const bz = CANYON_ANCHOR.floor.z + Math.sin(ang) * (10 + (i % 4) * 4);
-    const rib = mesh(new THREE.TorusGeometry(1.5 + (i % 3) * 0.5, 0.16, 6, 10, Math.PI * 0.9), m.bone, bx, groundAt(bx, bz) + 0.45, bz, ang);
-    rib.rotation.z = -0.4;
+  // A weathered rib cage lies beside the trail instead of crossing the route into camp.
+  const weatheredBone = m.bone.clone();
+  weatheredBone.color.setHex(0xbea688);
+  for (const [bx, bz, radius, ang] of [
+    [-89.0, 84.4, 1.55, 0.42], [-88.45, 85.62, 2.08, 0.42], [-87.9, 86.84, 2.4, 0.42],
+    [-87.35, 88.06, 1.94, 0.42], [-114.7, 73.6, 1.5, 1.9]
+  ] as const) {
+    const endAngle = Math.PI * 0.05;
+    const endX = Math.cos(ang) * Math.cos(endAngle) * radius;
+    const endZ = -Math.sin(ang) * Math.cos(endAngle) * radius;
+    const rootY = Math.min(deps.heightField.getY(bx + endX, bz + endZ), deps.heightField.getY(bx - endX, bz - endZ));
+    const thickness = 0.16;
+    const ribY = rootY - Math.sin(endAngle) * radius;
+    const rib = mesh(new THREE.TorusGeometry(radius, thickness, 8, 18, Math.PI * 0.9), weatheredBone,
+      bx, ribY, bz, ang);
+    rib.name = 'canyon-fossil-rib';
+    rib.rotation.z = endAngle;
     group.add(rib);
+    const crossX = Math.cos(ang);
+    const crossZ = -Math.sin(ang);
+    let previousSpan = Math.cos(endAngle) * radius;
+    let previousY = rootY;
+    for (let section = 1; section <= 12; section++) {
+      const angle = endAngle + Math.PI * 0.9 * section / 12;
+      const span = Math.cos(angle) * radius;
+      const y = ribY + Math.sin(angle) * radius;
+      const centerSpan = (span + previousSpan) / 2;
+      const halfSpan = Math.abs(span - previousSpan) / 2;
+      pushBoxCollider(deps.colliders, bx + centerSpan * crossX, bz + centerSpan * crossZ,
+        Math.abs(crossX) * halfSpan + thickness, Math.abs(crossZ) * halfSpan + thickness,
+        Math.max(y, previousY) + thickness, Math.min(y, previousY) - thickness);
+      previousSpan = span;
+      previousY = y;
+    }
   }
 
   // Two isolated acacias in sheltered canyon gullies.
@@ -499,12 +554,14 @@ export function buildCrimsonCanyon(deps: RegionDeps): THREE.Group {
   }
 
   // Weathered boulder groups along the canyon floor (rock_desert_cluster)
-  for (const [bx, bz] of [[-72, 58], [-124, 66], [-84, 104], [-132, 100], [-104, 88]] as Array<[number, number]>) {
+  for (const [bx, bz, height] of [
+    [-75.2, 55.6, 1.65], [-124, 66, 2.15], [-84, 104, 2.4], [-132, 100, 2.4], [-115.2, 89.5, 1.75]
+  ] as const) {
     const holder = new THREE.Group();
-    holder.position.set(bx, groundAt(bx, bz), bz);
+    holder.position.set(bx, deps.heightField.getY(bx, bz) - 0.13, bz);
     holder.rotation.y = (bx * 3 + bz) * 0.05;
     group.add(holder);
-    artInto(holder, 'rock_desert_cluster', 2.4, () => {
+    artInto(holder, 'rock_desert_cluster', height, () => {
       const fb = new THREE.Group();
       for (const [ox, oz, r] of [[0, 0, 1.1], [1.6, 0.5, 0.75], [-1.3, 0.7, 0.65]] as Array<[number, number, number]>) {
         const rock = mesh(new THREE.DodecahedronGeometry(r, 0), m.redRock, ox, r * 0.55, oz);
@@ -534,7 +591,10 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
   // A single court connects the sundial at the front to the ruined temple at the back.
   const court = RUINS_COURT;
   const courtY = court.y;
-  group.add(mesh(new THREE.BoxGeometry(court.width, 0.5, court.depth), m.sandstone, court.x, courtY - 0.25, court.z));
+  const courtFoot = Math.min(...[-1, 0, 1].flatMap((u) => [-1, 0, 1].map((v) =>
+    groundAt(court.x + u * court.width / 2, court.z + v * court.depth / 2)))) - 0.18;
+  group.add(mesh(new THREE.BoxGeometry(court.width, courtY - courtFoot, court.depth), m.sandstone,
+    court.x, (courtY + courtFoot) / 2, court.z));
   deps.heightField.registerPlatform(court.x - court.width / 2, court.x + court.width / 2,
     court.z - court.depth / 2, court.z + court.depth / 2, courtY);
 
@@ -571,6 +631,7 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
   sundial.name = 'ruins-sundial';
   sundial.position.set(RUINS_ANCHOR.sundial.x, courtY, RUINS_ANCHOR.sundial.z);
   group.add(sundial);
+  const dialCollider = pushBoxCollider(deps.colliders, RUINS_ANCHOR.sundial.x, RUINS_ANCHOR.sundial.z, 1.9, 1.9, courtY + 2.2);
   artInto(sundial, 'sundial_pedestal', 2.2, () => {
     const fb = new THREE.Group();
     fb.add(mesh(new THREE.CylinderGeometry(1.5, 1.9, 1.5, 12), m.sandstone, 0, 0.75, 0));
@@ -583,11 +644,20 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
       fb.add(mesh(new THREE.BoxGeometry(0.1, 0.03, 0.28), m.gold, Math.cos(a) * 1.35, 1.66, Math.sin(a) * 1.35, a));
     }
     return fb;
+  }, {
+    collide: false,
+    align: (art) => {
+      const bounds = new THREE.Box3().setFromObject(art.userData.innerModel ?? art, true);
+      Object.assign(dialCollider, {
+        minX: sundial.position.x + bounds.min.x, maxX: sundial.position.x + bounds.max.x,
+        minZ: sundial.position.z + bounds.min.z, maxZ: sundial.position.z + bounds.max.z,
+        maxY: courtY + bounds.max.y
+      });
+    }
   });
   const dialGlow = deps.makePointLight(0x8fb6ff, 10, 16);
   dialGlow.position.set(RUINS_ANCHOR.sundial.x, 3.4, RUINS_ANCHOR.sundial.z);
   group.add(dialGlow);
-  pushBoxCollider(deps.colliders, RUINS_ANCHOR.sundial.x, RUINS_ANCHOR.sundial.z, 1.9, 1.9, 3.6);
 
   // Constellation floor: 12 star nodes + connecting lines, visible at night only
   const starGroup = new THREE.Group();
@@ -622,8 +692,16 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
   hatch.name = 'ruins-hatch';
   hatch.position.set(RUINS_ANCHOR.hatch.x, groundAt(RUINS_ANCHOR.hatch.x, RUINS_ANCHOR.hatch.z) + 0.08, RUINS_ANCHOR.hatch.z);
   group.add(hatch);
-  hatch.add(mesh(new THREE.CylinderGeometry(1.9, 2.0, 0.18, 12), new THREE.MeshStandardMaterial({ color: 0x24405e, roughness: 0.5, metalness: 0.4 }), 0, 0, 0));
-  hatch.add(mesh(new THREE.TorusGeometry(1.75, 0.12, 6, 18), m.gold, 0, 0.12, 0));
+  hatch.add(mesh(new THREE.CylinderGeometry(2.05, 2.15, 0.45, 12), m.carved, 0, -0.19, 0));
+  const hatchHinge = new THREE.Group();
+  hatchHinge.position.set(0, 0.005, -1.82);
+  hatchHinge.add(mesh(new THREE.CylinderGeometry(1.9, 2.0, 0.18, 12),
+    new THREE.MeshStandardMaterial({ color: 0x24405e, roughness: 0.5, metalness: 0.4 }), 0, 0, 1.82));
+  hatch.add(hatchHinge);
+  deps.heightField.registerDisc(hatch.position.x, hatch.position.z, 1.9, hatch.position.y + 0.09, 12);
+  const hatchRim = mesh(new THREE.TorusGeometry(1.75, 0.12, 6, 18), m.gold, 0, 0.12, 0);
+  hatchRim.rotation.x = -Math.PI / 2;
+  hatch.add(hatchRim);
   const hatchGlow = new THREE.Mesh(
     new THREE.CircleGeometry(1.7, 20),
     new THREE.MeshBasicMaterial({ color: 0x7fd0ff, transparent: true, opacity: 0, side: THREE.DoubleSide })
@@ -637,7 +715,8 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
   const olive = new THREE.Group();
   const oliveX = -127;
   const oliveZ = -96;
-  olive.position.set(oliveX, groundAt(oliveX, oliveZ), oliveZ);
+  const oliveFoot = Math.min(...[-1.1, 0, 1.1].flatMap((x) => [-1.1, 0, 1.1].map((z) => groundAt(oliveX + x, oliveZ + z)))) - 0.025;
+  olive.position.set(oliveX, oliveFoot, oliveZ);
   group.add(olive);
   artInto(olive, 'tree_olive_courtyard', 5.2, () => {
     const fb = new THREE.Group();
@@ -647,7 +726,7 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
       fb.add(mesh(new THREE.SphereGeometry(cr, 7, 5), leaf, cx, cy, cz));
     }
     return fb;
-  }, { collide: false });
+  }, { collide: false, align: () => { pushBoxCollider(deps.colliders, oliveX, oliveZ, 1.37, 1.35, oliveFoot + 1.42); } });
   deps.circles.push({ x: oliveX, z: oliveZ, radius: 0.55, maxY: olive.position.y + 5.2 });
 
   // Boulder groups framing the ruined temple (GLB-first).
@@ -668,15 +747,17 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
   }
 
   group.userData.nightOnly = nightOnly;
-  group.userData.update = (elapsed: number, night: boolean) => {
+  group.userData.update = (elapsed: number, dt: number, night: boolean, passageOpen: boolean) => {
     const target = night ? 1 : 0;
     const mat = starMat as THREE.MeshBasicMaterial;
     const lineMat = starLines.material as THREE.LineBasicMaterial;
-    mat.opacity += (target * 0.95 - mat.opacity) * 0.06;
-    lineMat.opacity += (target * 0.55 - lineMat.opacity) * 0.06;
+    const blend = 1 - Math.exp(-dt * 4);
+    mat.opacity += (target * 0.95 - mat.opacity) * blend;
+    lineMat.opacity += (target * 0.55 - lineMat.opacity) * blend;
     dialGlow.intensity = night ? 16 + Math.sin(elapsed * 1.6) * 5 : 4;
     const glowMat = (hatchGlow.material as THREE.MeshBasicMaterial);
-    glowMat.opacity += (target * 0.5 - glowMat.opacity) * 0.05;
+    glowMat.opacity += ((passageOpen ? 0.6 : 0) - glowMat.opacity) * blend;
+    hatchHinge.rotation.x += ((passageOpen ? -1.22 : 0) - hatchHinge.rotation.x) * blend;
   };
   return group;
 }
@@ -684,7 +765,7 @@ export function buildStarlightRuins(deps: RegionDeps): THREE.Group {
 /* ====================================================================== *
  * 4. HIGH SKY · CLOUD ISLANDS & SKY GARDEN
  * ====================================================================== */
-export function buildSkyIslands(): THREE.Group {
+export function buildSkyIslands(deps: RegionDeps): THREE.Group {
   const m = mats();
   const group = new THREE.Group();
   group.name = 'region_sky';
@@ -696,7 +777,7 @@ export function buildSkyIslands(): THREE.Group {
     const holder = new THREE.Group();
     holder.position.set(isle.x, isle.y - fallbackHeight, isle.z);
     group.add(holder);
-    artInto(holder, 'terrain_cloud_island', fallbackHeight, () => {
+    artInto(holder, 'terrain_cloud_island_clean', fallbackHeight, () => {
       const backing = new THREE.Group();
       backing.add(mesh(new THREE.CylinderGeometry(isle.radius, isle.radius * 0.86, 1.2, 20),
         m.sandstone, 0, fallbackHeight - 0.6, 0));
@@ -721,34 +802,32 @@ export function buildSkyIslands(): THREE.Group {
         deckRay.ray.origin.set(0, bounds.max.y * scale + 1, 0);
         const deck = deckRay.intersectObject(inner, true)[0]?.point.y ?? fallbackHeight * scale * 0.78;
         art.position.y = fallbackHeight - deck;
+        const sample = sampleWalkableLandmarkFloor(art);
+        const floorAt = (x: number, z: number) => holder.position.y + sample(x - isle.x, z - isle.z);
+        deps.registerIslandFloor(isle.id, (x, z) => {
+          const y = floorAt(x, z);
+          return y >= isle.y - 0.4 && y <= isle.y + 0.32 ? y : isle.y;
+        });
+
+        // The authored parapet sits close to 85% of the radius on all three islands.
+        const rim = isle.radius * 0.85;
+        for (let i = 0; i < 40; i++) {
+          const angle = i * Math.PI * 2 / 40;
+          const x = isle.x + Math.cos(angle) * rim;
+          const z = isle.z + Math.sin(angle) * rim;
+          const top = floorAt(x, z);
+          if (top < isle.y + 0.55) continue;
+          deps.circles.push({ x, z, radius: 0.34, minY: isle.y - 0.42, maxY: Math.min(top, isle.y + 2.6) });
+        }
       }
     });
-
-    // The original island already includes its mosaic, railing, and plants.
-    // Hang small chimes near the rim and keep the landing area open.
-    const shrine = isle.id === SKY_SHRINE.id;
-    const x = isle.x + isle.radius * 0.52;
-    const z = isle.z - isle.radius * 0.4;
-    const postHeight = shrine ? 3.7 : 2.9;
-    group.add(mesh(new THREE.CylinderGeometry(0.12, 0.15, postHeight, 7),
-      m.wood, x + 0.52, isle.y + postHeight * 0.5, z));
-    group.add(mesh(new THREE.BoxGeometry(1.25, 0.17, 0.2),
-      m.wood, x + 0.13, isle.y + postHeight, z));
-    group.add(mesh(new THREE.CylinderGeometry(0.33, 0.43, 0.25, 8),
-      m.sandstone, x + 0.52, isle.y + 0.1, z));
-    const chime = new THREE.Group();
-    const chimeHeight = shrine ? 1.65 : 1.3;
-    chime.position.set(x, isle.y + postHeight - chimeHeight, z);
-    group.add(chime);
-    artInto(chime, shrine ? 'cloud_garden_pavilion' : 'golden_wind_chime',
-      chimeHeight, () => new THREE.Group(), { collide: false });
   }
 
   return group;
 }
 
 /* ====================================================================== *
- * PREMIUM DECOR · every Tripo model the batch produced gets a home
+ * District-specific props
  * ====================================================================== */
 export function buildPremiumDecor(zone: Exclude<ExpansionRegionId, 'sky'>): THREE.Group {
   const m = mats();
@@ -770,10 +849,9 @@ export function buildPremiumDecor(zone: Exclude<ExpansionRegionId, 'sky'>): THRE
   };
 
   if (zone === 'harbor') {
-    /* ---- harbour: stone quay deck, street lanterns, carpet bazaar stall ---- */
+    /* ---- harbour: street lanterns and a carpet bazaar stall ---- */
     const quayY = HARBOR_ANCHOR.quay.y;
-    place('palace_courtyard_deck', 3.0, 25, 112.1, 0, simpleBox(2.5, 0.7, 2.4, m.wood), quayY - 0.1);
-    for (const [lx, lz] of [[-23, 95.6], [24.8, 96.4], [32.4, 105], [-23, 112.5]] as Array<[number, number]>) {
+    for (const [lx, lz] of [[-18.4, 97.7], [24.8, 96.4], [32.4, 105], [-23, 112.5]] as Array<[number, number]>) {
       place('street_lantern', 2.6, lx, lz, 0, () => {
         const g = new THREE.Group();
         g.add(mesh(new THREE.CylinderGeometry(0.09, 0.12, 2.4, 6), m.wood, 0, 1.2, 0));

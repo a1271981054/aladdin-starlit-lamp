@@ -4,6 +4,9 @@ import { pbr } from '../core/pbrMaterials';
 import type { ColliderBox } from '../core/physics';
 import type { GroundHeightField } from './GroundHeightField';
 import { WALKABLE_BUILDINGS, type BuildingPlan } from './WorldLayout';
+import { installPalaceHallArch, installPalaceHallFloor, PALACE_ARCH_DEPTH } from './PalaceModelDetails';
+import { loadFittedScenePart } from './SceneModelFit';
+import { sampleWalkableLandmarkFloor } from './WalkableLandmarkArt';
 
 interface BuildingMaterials {
   stone: THREE.MeshStandardMaterial;
@@ -12,6 +15,16 @@ interface BuildingMaterials {
   wood: THREE.MeshStandardMaterial;
   brass: THREE.MeshStandardMaterial;
 }
+
+const BUILDING_MODELS: Record<string, {
+  name: string;
+  floor: number;
+  opening: number;
+}> = {
+  'carpet-house': { name: 'carpet_house_v30', floor: 0.025, opening: 0.30 },
+  'oasis-rest': { name: 'oasis_tea_pavilion_v30', floor: 0.05, opening: 0.14 },
+  'harbor-warehouse': { name: 'harbor_warehouse_v30', floor: 0.037, opening: 0.27 }
+};
 
 export function buildWalkableBuildings(
   scene: THREE.Scene,
@@ -48,6 +61,8 @@ function buildBuilding(
   const sin = Math.round(Math.sin(plan.yaw));
   const accent = new THREE.MeshStandardMaterial({ color: plan.accent, roughness: 0.78 });
   const textile = fabricMaterial(plan.accent);
+  const buildingColliders: ColliderBox[] = [];
+  let hasModel = false;
 
   function footprint(x: number, z: number, width: number, depth: number): Pick<ColliderBox, 'minX' | 'maxX' | 'minZ' | 'maxZ'> {
     const wx = plan.x + x * cos + z * sin;
@@ -63,7 +78,9 @@ function buildBuilding(
   }
 
   function obstruct(x: number, z: number, width: number, depth: number, bottom: number, top: number): void {
-    colliders.push({ ...footprint(x, z, width, depth), minY: floor + bottom, maxY: floor + top });
+    const collider = { ...footprint(x, z, width, depth), minY: floor + bottom, maxY: floor + top };
+    colliders.push(collider);
+    buildingColliders.push(collider);
   }
 
   function box(
@@ -83,23 +100,27 @@ function buildBuilding(
   const openRatio = palace ? 0.39 : 0.5;
   const openingHalfWidth = w * openRatio / 2;
   const masonry = materials.stone;
-  box(w + 0.12, 0.42, d + 0.12, 0, -0.21, 0, palace ? materials.tile : masonry).name = `${plan.id}-floor`;
+  const floorSlab = box(w + 0.12, 0.42, d + 0.12, 0, -0.21, 0, palace ? materials.tile : masonry);
+  floorSlab.name = `${plan.id}-floor`;
   support(0, 0, w + 0.12, d + 0.12, 0);
   const pierWidth = w / 2 - openingHalfWidth;
 
-  function archAt(z: number): void {
-    const arch = createHollowHorseshoeArch(w, h, 0.44, masonry, openRatio, 0.85);
-    arch.position.z = z;
-    group.add(arch);
-    for (const side of [-1, 1]) obstruct(side * (openingHalfWidth + pierWidth / 2), z, pierWidth, 0.48, 0, h);
-    obstruct(0, z, openingHalfWidth * 2, 0.48, h * 0.72, h);
-  }
-  archAt(front);
-  if (palace) archAt(-front);
-  else box(w, h, 0.42, 0, h / 2, -front, masonry, true);
+  const archDepth = palace ? PALACE_ARCH_DEPTH : 0.44;
+  const arch = createHollowHorseshoeArch(w, h, archDepth, masonry, openRatio, 0.85);
+  arch.position.z = front;
+  group.add(arch);
+  const colliderDepth = archDepth + 0.04;
   for (const side of [-1, 1]) {
-    box(0.2, h * 0.63, 0.21, side * (openingHalfWidth + 0.28), h * 0.32, front + 0.27, accent);
-    box(0.33, 0.19, 0.31, side * (openingHalfWidth + 0.28), h * 0.64, front + 0.27, materials.brass);
+    obstruct(side * (openingHalfWidth + pierWidth / 2), front, pierWidth, colliderDepth, 0, h);
+  }
+  obstruct(0, front, openingHalfWidth * 2, colliderDepth, h * 0.72, h);
+  if (palace) void installPalaceHallArch(group, arch, w, h, openingHalfWidth * 2, masonry);
+  box(w, h, 0.42, 0, h / 2, -front, masonry, true).name = `${plan.id}-back-wall`;
+  if (!palace) {
+    for (const side of [-1, 1]) {
+      box(0.2, h * 0.63, 0.21, side * (openingHalfWidth + 0.28), h * 0.32, front + 0.27, accent);
+      box(0.33, 0.19, 0.31, side * (openingHalfWidth + 0.28), h * 0.64, front + 0.27, materials.brass);
+    }
   }
   for (const side of [-1, 1]) {
     const x = side * (w / 2 - 0.22);
@@ -115,7 +136,9 @@ function buildBuilding(
   }
 
   box(w + 0.55, 0.34, d + 0.55, 0, h + 0.04, 0, masonry, true);
-  support(0, 0, w + 0.55, d + 0.55, h + 0.21, true);
+  const roof = footprint(0, 0, w + 0.55, d + 0.55);
+  ground.registerPlatform(roof.minX, roof.maxX, roof.minZ, roof.maxZ,
+    () => hasModel ? floor : floor + h + 0.21, true);
   box(w + 0.58, 0.15, 0.22, 0, h + 0.22, d / 2 + 0.31, materials.brass);
 
   if (palace) {
@@ -130,7 +153,6 @@ function buildBuilding(
     const finial = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.91, 12), materials.brass);
     finial.position.set(0, h + 0.94 + w * 0.28 * 0.72, -0.55);
     group.add(finial);
-    box(w + 0.45, 0.38, 0.26, 0, h - 0.07, front + 0.31, accent);
     for (const x of [-w * 0.31, w * 0.31]) {
       box(1.9, 0.22, 2.0, x, 0.11, -d * 0.33, materials.carved, true);
       const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.46, h - 0.26, 12), materials.carved);
@@ -164,9 +186,49 @@ function buildBuilding(
 
   const runner = box(openingHalfWidth * 1.37, 0.025, d * 0.72, 0, 0.017, 0.13, textile);
   runner.castShadow = false;
+  if (palace) void installPalaceHallFloor(group, floorSlab, runner, w + 0.12, d + 0.12);
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(w * 0.38, 3.35), 0.52), signMaterial(plan.label));
-  sign.position.set(0, palace ? h * 0.94 : h * 0.963, front + 0.26);
+  sign.position.set(0, palace ? h + 0.21 : h * 0.963, palace ? d / 2 + 0.425 : front + 0.26);
   group.add(sign);
+  const spec = BUILDING_MODELS[plan.id];
+  if (spec) void loadFittedScenePart(spec.name, w, h, d, -Math.PI / 2).then((art) => {
+    if (!art || !group.parent) return;
+    art.position.y = -spec.floor * h;
+    for (const child of [...group.children]) {
+      if (child === floorSlab) continue;
+      child.traverse((node) => {
+        if (node instanceof THREE.Mesh) node.geometry.dispose();
+      });
+      group.remove(child);
+    }
+    floorSlab.position.y -= 0.055;
+    group.add(art);
+    group.updateMatrixWorld(true);
+    hasModel = true;
+    for (const collider of buildingColliders.splice(0)) {
+      const index = colliders.indexOf(collider);
+      if (index >= 0) colliders.splice(index, 1);
+    }
+
+    // Fit separate blockers to the authored sides and leave the measured entrance open.
+    if (plan.id === 'oasis-rest') {
+      for (const side of [-1, 1]) {
+        obstruct(side * w * 0.2, d * 0.43, w * 0.1, d * 0.12, 0, h * 0.84);
+        obstruct(side * w * 0.46, 0, w * 0.07, d * 0.12, 0, h * 0.84);
+      }
+    } else {
+      const openHalf = w * spec.opening;
+      for (const side of [-1, 1]) {
+        const wing = w / 2 - openHalf;
+        obstruct(side * (openHalf + wing / 2), d * 0.39, wing, d * 0.13, 0, h * 0.65);
+        obstruct(side * w * 0.46, 0, w * 0.08, d * 0.81, 0, h * 0.65);
+      }
+      if (plan.id === 'carpet-house') obstruct(0, -d * 0.24, w * 0.60, d * 0.29, 0, 0.62);
+    }
+    obstruct(0, -d * 0.43, w, d * 0.13, 0, h * 0.8);
+    const roofHeight = sampleWalkableLandmarkFloor(art);
+    ground.registerPlatform(roof.minX, roof.maxX, roof.minZ, roof.maxZ, roofHeight, true);
+  });
   return group;
 }
 
