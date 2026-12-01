@@ -55,7 +55,7 @@
         src: url('./fonts/NotoSerifSC-Bold.woff2') format('woff2');
       }
       .title-backdrop {
-        background-image: url('./ui/title_key_art.jpg');
+        background-image: url('./video/title-bg.jpg');
       }
       .plate-start {
         background-image: url('./ui/btn_start_plate.png');
@@ -76,9 +76,40 @@
     <div id="app">
       <canvas id="game-canvas"></canvas>
 
+      <!-- 0. Cinematic Intro Splash (10s opening film, 横竖双版按屏幕方向自动选择) -->
+      <section id="intro-screen" class="intro-screen" aria-label="片头动画">
+        <video
+          id="intro-video"
+          class="intro-video"
+          playsinline
+          muted
+          preload="auto"
+          disablepictureinpicture
+          disableremoteplayback
+        ></video>
+        <div class="intro-shade" aria-hidden="true"></div>
+        <button id="intro-sound" class="intro-pill intro-sound hidden" type="button" aria-label="开启片头声音">
+          <span aria-hidden="true">🔊</span><span>开声</span>
+        </button>
+        <button id="intro-skip" class="intro-pill intro-skip" type="button">
+          <span>跳过</span><span class="intro-skip-arrow" aria-hidden="true">›</span>
+        </button>
+        <div class="intro-progress" aria-hidden="true"><i id="intro-progress-bar"></i></div>
+      </section>
+
       <!-- 1. Illustrated Key-Art Title Screen (Unboxed, Image-First) -->
       <section id="title-screen" class="overlay title-screen">
         <div class="title-backdrop"></div>
+        <video
+          id="title-bg-video"
+          class="title-backdrop-video"
+          muted
+          loop
+          playsinline
+          preload="none"
+          disablepictureinpicture
+          disableremoteplayback
+        ></video>
         <div class="title-vignette"></div>
         <div class="title-content">
           <header class="title-hero-head">
@@ -158,7 +189,33 @@
             </div>
             <img id="loading-lamp-thumb" src="./ui/icon_lamp.png" class="loading-lamp-thumb" alt="" draggable="false" />
           </div>
-          <div id="loading-percent" class="loading-percent">正在雕琢光影与地貌 · 0%</div>
+          <div id="loading-percent" class="loading-percent" role="status">正在雕琢光影与地貌 · 0%</div>
+          <button id="btn-loading-home" class="loading-home hidden" type="button">返回标题页</button>
+        </div>
+      </section>
+
+      <!-- 2b. Boot Asset Preload (opening models and common textures) -->
+      <section id="asset-loading-screen" class="overlay asset-loading-screen hidden" aria-live="polite">
+        <div class="asset-loading-bg" aria-hidden="true"></div>
+        <div class="loading-vignette"></div>
+        <div class="loading-stage">
+          <div class="loading-tag">启程准备 · 星夜行囊</div>
+          <h2 class="loading-title">千夜器物与沙海纹理正在就位</h2>
+          <p class="loading-quote">“先让灯火、帆影与织纹各归其位，再推门见城。”</p>
+          <div class="loading-rail">
+            <div class="loading-bar-wrap">
+              <div id="asset-loading-bar" class="loading-bar"></div>
+            </div>
+            <img
+              id="asset-loading-lamp-thumb"
+              src="./ui/icon_lamp.png"
+              class="loading-lamp-thumb"
+              alt=""
+              draggable="false"
+            />
+          </div>
+          <div id="asset-loading-percent" class="loading-percent">正在预载千夜资源 · 0%</div>
+          <div id="asset-loading-detail" class="asset-loading-detail">模型 0/0 · 贴图 0/0</div>
         </div>
       </section>
 
@@ -166,14 +223,27 @@
       <div id="hud" class="hud hidden">
         <div id="damage-flash" class="damage-flash" aria-hidden="true"></div>
         <div class="hud-top-bar hud-compact">
-          <!-- Top-Left: Larger Heading-Up Rotating Minimap + Ornate Quest Plaque & HP Bar -->
+          <!-- Local world map, current quest and vitals -->
           <div class="hud-top-left-col">
             <div class="hud-top-left-row">
-              <button id="minimap-wrap" class="minimap-wrap" type="button" title="打开世界地图">
-                <canvas id="minimap-canvas" width="256" height="256"></canvas>
-                <img src="./ui/minimap_frame.png" alt="" class="minimap-frame-img" draggable="false" />
+              <button id="minimap-wrap" class="minimap-wrap" type="button" title="打开世界地图（M）" aria-label="打开世界地图">
+                <canvas id="minimap-canvas" width="320" height="320" aria-hidden="true"></canvas>
               </button>
 
+              <div class="hud-vitals">
+                <div id="hud-hp-wrap" class="hud-hp-wrap" title="阿拉丁生命值（靠近集市喷泉可瞬间回满）">
+                  <span class="utility-art" data-art="heart" aria-hidden="true"></span>
+                  <div class="hp-track"><div id="hud-hp-fill" class="hp-fill" style="width: 100%"></div></div>
+                  <span id="hud-hp-text" class="hp-text">100/100</span>
+                </div>
+                <div class="hud-inventory">
+                  <div class="inv-chip" title="冒险等级"><span id="inv-level">Lv.1</span></div>
+                  <div class="inv-chip" title="阿拉伯金币"><span class="utility-art" data-art="coin" aria-hidden="true"></span><span id="inv-gold">0</span></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="hud-quest-wrap" class="hud-quest-wrap">
               <button id="hud-quest-card" class="hud-quest-card" type="button" title="打开冒险任务看板">
                 <div class="quest-card-top">
                   <span id="hud-chapter" class="hud-chapter">✦ 主线追踪</span>
@@ -182,17 +252,11 @@
                 </div>
                 <div id="hud-quest" class="hud-quest">前往集市东口拜访神秘“叔叔”</div>
               </button>
-            </div>
-            <div class="hud-player-strip">
-              <div id="hud-hp-wrap" class="hud-hp-wrap" title="阿拉丁生命值（靠近集市喷泉可瞬间回满）">
-                <span class="utility-art" data-art="heart" aria-hidden="true"></span>
-                <div class="hp-track"><div id="hud-hp-fill" class="hp-fill" style="width: 100%"></div></div>
-                <span id="hud-hp-text" class="hp-text">100/100</span>
-              </div>
-              <div class="hud-inventory">
-                <div class="inv-chip" title="冒险等级"><span id="inv-level">Lv.1</span></div>
-                <div class="inv-chip" title="阿拉伯金币"><span class="utility-art" data-art="coin" aria-hidden="true"></span><span id="inv-gold">0</span></div>
-              </div>
+              <button id="hud-quest-toggle" class="hud-quest-toggle" type="button" aria-label="收起当前任务" aria-expanded="true">
+                <svg class="hud-quest-chevron" viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M7.6 2.2 3.8 6l3.8 3.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
             </div>
           </div>
 
@@ -268,6 +332,10 @@
                       <span id="btn-audio-icon" class="utility-art" data-art="audio" aria-hidden="true"></span>
                       <span aria-hidden="true">声音</span>
                     </button>
+                    <button id="btn-post-effects" class="hud-sprite-btn" type="button" title="开启环境遮蔽、光晕、色彩分级和抗锯齿" aria-label="增强画质" aria-pressed="false">
+                      <span class="utility-art" data-art="star" aria-hidden="true"></span>
+                      <span aria-hidden="true">增强画质</span>
+                    </button>
                     <button id="btn-home" class="hud-sprite-btn" type="button" title="返回封面" aria-label="返回封面">
                       <span class="utility-art" data-art="home" aria-hidden="true"></span>
                       <span aria-hidden="true">回封面</span>
@@ -312,27 +380,17 @@
           <button id="interact-prompt" class="interact-prompt hidden" type="button">
             <span id="interact-label">交互</span>
           </button>
-          <button id="btn-combat-mode" class="combat-mode-pill" type="button" title="切换战斗流派：弯刀 / 拳脚 / 秘法">
-            <span id="combat-mode-badge">⚔ 弯刀</span>
-            <span class="combat-mode-swap action-art" style="--art-x: 100%; --art-y: 100%" aria-hidden="true"></span>
-          </button>
           <button id="btn-touch-descend" class="sprite-action-btn action-descend hidden" type="button" aria-label="下降">
             <span class="btn-icon-box action-art" style="--art-x: 33.3333%; --art-y: 33.3333%" aria-hidden="true"></span>
             <span class="action-tag">下降</span>
           </button>
-          <button id="btn-touch-carpet" class="sprite-action-btn action-skill" type="button" aria-label="飞毯">
+          <button id="btn-touch-carpet" class="sprite-action-btn action-skill" type="button" aria-label="飞毯" aria-keyshortcuts="G" title="飞毯（G）">
             <span class="btn-icon-box action-art" style="--art-x: 100.0000%; --art-y: 0.0000%" aria-hidden="true"></span>
             <span id="tag-touch-carpet" class="action-tag">飞毯</span>
           </button>
-          <button id="btn-touch-sprint" class="sprite-action-btn action-aux" type="button" aria-label="疾跑" aria-pressed="false">
-            <span class="btn-icon-box action-art" style="--art-x: 66.6667%; --art-y: 33.3333%" aria-hidden="true"></span>
-            <span id="stamina-wheel" class="stamina-wheel full" aria-hidden="true">
-              <svg viewBox="0 0 38 38" class="stamina-svg">
-                <circle cx="19" cy="19" r="15" class="stamina-track" />
-                <circle id="stamina-arc" cx="19" cy="19" r="15" class="stamina-arc" />
-              </svg>
-            </span>
-            <span id="tag-touch-sprint" class="action-tag">疾跑</span>
+          <button id="btn-combat-mode" class="sprite-action-btn weapon-switch-btn" type="button" title="切换武器：弯刀 / 拳脚 / 秘法" aria-label="切换武器">
+            <img id="weapon-icon" class="weapon-switch-art" src="./ui/btn_sword.png" alt="" draggable="false" />
+            <span id="combat-mode-badge" class="action-tag">弯刀</span>
           </button>
           <button id="btn-touch-attack" class="sprite-action-btn action-attack" type="button" aria-label="攻击">
             <span class="btn-icon-box action-art" style="--art-x: 0.0000%; --art-y: 0.0000%" aria-hidden="true"></span>
@@ -359,59 +417,49 @@
 
       <button id="btn-zen-exit" class="zen-exit-btn hidden" type="button" title="恢复游戏界面">✦ 显示界面</button>
 
-      <!-- 4. Quest journal -->
-      <div id="quest-board-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="qb-title">
-        <div class="modal-card quest-board-card">
-          <header class="qb-header">
-            <div class="qb-title-group">
-              <span class="qb-emblem action-art" style="--art-x: 0%; --art-y: 66.6667%" aria-hidden="true"></span>
-              <h2 id="qb-title"><img class="qb-wordmark" src="./ui/quest-title.webp" alt="冒险任务" /></h2>
+      <!-- 4. Quest journal (v2 layout) -->
+      <div id="quest-board-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="qb2-title">
+        <div class="qb2-shell">
+          <aside class="qb2-sidebar" aria-label="任务列表">
+            <h2 class="qb2-side-head">任务列表</h2>
+            <div id="qb2-list" class="qb2-list" role="listbox"></div>
+            <div class="qb2-side-foot">
+              <span class="utility-art" data-art="star" aria-hidden="true"></span>
+              <span>星辉碎片</span>
+              <b id="qb2-shards">0 / 12</b>
             </div>
-            <nav class="qb-tabs" aria-label="任务分类">
-              <button id="tab-qb-main" class="qb-tab active" type="button" aria-pressed="true" aria-controls="qb-browser"><img class="qb-wordmark" src="./ui/quest-main-text.webp" alt="主线任务" /></button>
-              <button id="tab-qb-side" class="qb-tab" type="button" aria-pressed="false" aria-controls="qb-browser"><img class="qb-wordmark" src="./ui/quest-side-text.webp" alt="支线与探索" /></button>
-              <button id="qb-toggle-list" class="qb-list-toggle qb-tool" type="button" aria-expanded="false" aria-controls="qb-browser"><span class="action-art" style="--art-x: 33.3333%; --art-y: 66.6667%" aria-hidden="true"></span>任务列表</button>
-            </nav>
-            <div class="qb-header-actions">
-              <button id="btn-qb-save" class="qb-tool" type="button" aria-label="保存进度" title="保存进度"><span class="action-art" style="--art-x: 66.6667%; --art-y: 100%" aria-hidden="true"></span></button>
-              <button id="btn-close-qb" class="qb-tool" type="button" aria-label="关闭任务面板" title="关闭任务面板"><span class="action-art" style="--art-x: 33.3333%; --art-y: 100%" aria-hidden="true"></span></button>
-            </div>
-          </header>
-          <div class="qb-body">
-            <article id="qb-detail" class="qb-detail" aria-labelledby="qb-detail-title">
-              <div class="qb-detail-scroll">
-                <div class="qb-overview">
-                  <div class="qb-objective">
-                    <div class="qb-objective-head">
-                      <span id="qb-detail-state" class="qb-detail-state"></span>
-                      <span id="qb-progress" class="qb-progress"></span>
-                    </div>
-                    <h3 id="qb-detail-title"></h3>
-                    <div id="qb-progressbar" class="qb-progressbar" role="progressbar" aria-label="任务进度"><span></span></div>
-                    <p id="qb-description" class="qb-description"></p>
-                  </div>
-                  <div id="qb-gallery" class="qb-gallery" role="group" aria-label="任务插图轮播">
-                    <img id="qb-art" class="qb-art" alt="" decoding="async" draggable="false" />
-                    <div id="qb-gallery-controls" class="qb-gallery-controls">
-                      <button id="qb-next" type="button" aria-label="下一张插图"><span id="qb-image-count" aria-hidden="true"></span></button>
-                      <button id="qb-play" type="button" aria-label="暂停插图轮播"></button>
-                    </div>
-                  </div>
-                </div>
+          </aside>
+          <div class="qb2-main">
+            <header class="qb2-head">
+              <nav class="qb2-tabs" aria-label="任务分类">
+                <button id="tab-qb-main" class="qb2-tab active" type="button" aria-pressed="true">
+                  <img src="./ui/quest-main-text.webp" alt="主线任务" />
+                </button>
+                <button id="tab-qb-side" class="qb2-tab" type="button" aria-pressed="false">
+                  <img src="./ui/quest-tab-side.png" alt="支线任务" />
+                </button>
+              </nav>
+            </header>
+            <button id="btn-close-qb" class="qb2-close" type="button" aria-label="关闭任务面板">
+              <img src="./ui/quest-btn-close.png" alt="" />
+            </button>
+            <img id="qb2-art" class="qb2-art" src="./ui/title_key_art.jpg" alt="" decoding="async" />
+            <div class="qb2-art-shade" aria-hidden="true"></div>
+            <article class="qb2-detail" aria-labelledby="qb2-title">
+              <h3 id="qb2-title" class="qb2-title"></h3>
+              <p id="qb2-meta" class="qb2-meta"></p>
+              <p id="qb2-desc" class="qb2-desc"></p>
+              <div class="qb2-progress">
+                <span id="qb2-count" class="qb2-count">0 / 1</span>
+                <div id="qb2-bar" class="qb2-bar" role="progressbar" aria-label="任务进度"><span></span></div>
               </div>
-              <footer class="qb-detail-foot">
-                <div class="qb-rewards"><h4>奖励</h4><div id="qb-reward"></div></div>
-                <button id="qb-track" class="qb-track-btn" type="button"><span id="qb-track-label"></span><span class="action-art" style="--art-x: 0%; --art-y: 100%" aria-hidden="true"></span></button>
-              </footer>
+              <div id="qb2-list-mobile" class="qb2-list qb2-list-mobile" role="listbox" aria-label="任务列表"></div>
+              <div id="qb2-rewards" class="qb2-rewards"></div>
+              <button id="qb2-track" class="qb2-cta" type="button">
+                <img src="./ui/quest-btn-continue.png" alt="" aria-hidden="true" />
+                <span id="qb2-track-label">追踪任务</span>
+              </button>
             </article>
-            <div id="qb-list-shade" class="qb-list-shade hidden" aria-hidden="true"></div>
-            <section id="qb-browser" class="qb-browser hidden" aria-labelledby="qb-list-title">
-              <div class="qb-list-head">
-                <strong id="qb-list-title"></strong>
-                <span id="qb-stats" class="qb-stats"></span>
-              </div>
-              <div id="qb-list" class="qb-list" aria-label="任务列表"></div>
-            </section>
           </div>
         </div>
       </div>
@@ -424,7 +472,7 @@
               <img class="atlas-emblem" src="./ui/btn_map.png" alt="舆图" />
               <div class="atlas-title-group">
                 <h2 class="atlas-title">阿格拉巴星海舆图</h2>
-                <span class="atlas-subtitle">240m 无缝城邦 · 点击地标即可瞬移</span>
+                <span class="atlas-subtitle">点击地标传送</span>
               </div>
             </div>
             <div class="atlas-header-right">

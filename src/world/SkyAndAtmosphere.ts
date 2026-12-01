@@ -532,36 +532,12 @@ export class SkyAndAtmosphere {
    */
   createOasisWaterSystem(radius = 10.6): THREE.Group {
     const group = new THREE.Group();
-
-    // Sunken concave sandy lakebed so water reads visibly deeper toward center
-    const bedGeo = new THREE.PlaneGeometry(radius * 2.02, radius * 2.02, 48, 48);
-    bedGeo.rotateX(-Math.PI / 2);
-    const bPos = bedGeo.attributes.position as THREE.BufferAttribute;
-    const bCol = new Float32Array(bPos.count * 3);
-    const shoreSand = new THREE.Color(0xd2b483);
-    const deepSilt = new THREE.Color(0x0c3c4c);
-    for (let i = 0; i < bPos.count; i++) {
-      const x = bPos.getX(i);
-      const z = bPos.getZ(i);
-      const rNorm = Math.min(1.0, Math.hypot(x, z) / radius);
-      const depth = (1.0 - rNorm * rNorm);
-      bPos.setY(i, -0.06 - depth * 1.15);
-      const c = shoreSand.clone().lerp(deepSilt, Math.pow(depth, 0.72));
-      bCol[i * 3] = c.r;
-      bCol[i * 3 + 1] = c.g;
-      bCol[i * 3 + 2] = c.b;
-    }
-    bedGeo.setAttribute('color', new THREE.BufferAttribute(bCol, 3));
-    bedGeo.computeVertexNormals();
-    const bedMesh = new THREE.Mesh(
-      bedGeo,
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94 })
-    );
-    group.add(bedMesh);
-
+    // The world terrain supplies the lakebed used by both rendering and physics.
     const uniforms = {
       ...this.makeWaterUniforms(),
-      uRadius: { value: radius }
+      uRadius: { value: radius },
+      // Metres of water that read as "fully deep"; the basin sinks ~1.15 m at its centre.
+      uDepthScale: { value: 1.15 }
     };
 
     const surfGeo = new THREE.PlaneGeometry(radius * 2.0, radius * 2.0, 52, 52);
@@ -593,6 +569,7 @@ export class SkyAndAtmosphere {
         varying vec2 vLocalXZ;
         uniform float uTime;
         uniform float uRadius;
+        uniform float uDepthScale;
         uniform vec3 uSunDir;
         uniform vec3 uSunColor;
         uniform vec3 uZenith;
@@ -630,9 +607,14 @@ export class SkyAndAtmosphere {
           vec3 skyRefl = mix(uHorizon * 0.85, uZenith, clamp(R.y * 1.35 + 0.15, 0.0, 1.0));
 
           float depthFactor = clamp(1.0 - rNorm / edgeWobble, 0.0, 1.0);
-          vec3 shallowCol = vec3(0.08, 0.56, 0.54);
-          vec3 deepCol = vec3(0.02, 0.16, 0.30);
-          vec3 waterBody = mix(shallowCol, deepCol, smoothstep(0.06, 0.65, depthFactor));
+          // Local water depth from the bowl profile: the bed sinks 1.15 m toward the
+          // centre, so depth ~ (1 - rNorm^2) * 1.15. uDepthScale maps metres of water
+          // onto the shallow -> deep ramp (pale turquoise #8fe3d6 -> deep teal #0b4a63).
+          float basinDepth = (1.0 - rNorm * rNorm) * 1.15;
+          float depthNorm = clamp(basinDepth / max(uDepthScale, 0.001), 0.0, 1.0);
+          vec3 shallowCol = vec3(0.561, 0.890, 0.839);
+          vec3 deepCol = vec3(0.043, 0.290, 0.388);
+          vec3 waterBody = mix(shallowCol, deepCol, smoothstep(0.03, 1.0, depthNorm));
 
           // Animated dual underwater caustics in shallow margin
           vec2 cUv = vLocalXZ * 1.55;

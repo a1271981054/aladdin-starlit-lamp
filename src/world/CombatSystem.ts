@@ -713,7 +713,7 @@ export class CombatSystem {
       z,
       hp: 900,
       damage: 24,
-      model: 'magician',
+      model: 'magician_colossus',
       height: 3.6,
       tint: 0x3a1258,
       emissive: 0x8b2bf0,

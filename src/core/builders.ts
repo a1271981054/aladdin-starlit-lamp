@@ -692,7 +692,7 @@ export function createHollowHorseshoeArch(
   width: number,
   height: number,
   depth: number,
-  pbr: PBRTextureSet,
+  pbr: PBRTextureSet | THREE.MeshStandardMaterial,
   openingWidthRatio = 0.56,
   openingHeightRatio = 0.72
 ): THREE.Group {
@@ -734,13 +734,17 @@ export function createHollowHorseshoeArch(
     uv.setXY(i, uv.getX(i) * 0.18, uv.getY(i) * 0.18);
   }
 
-  const stoneMat = new THREE.MeshStandardMaterial({
-    map: pbr.map,
-    bumpMap: pbr.bumpMap,
-    bumpScale: 0.05,
-    roughnessMap: pbr.roughnessMap,
-    roughness: 0.88
-  });
+  // Callers may pass a shared CC0 PBR material (textures stream in) or a procedural set.
+  const stoneMat =
+    pbr instanceof THREE.Material
+      ? pbr
+      : new THREE.MeshStandardMaterial({
+          map: pbr.map,
+          bumpMap: pbr.bumpMap,
+          bumpScale: 0.05,
+          roughnessMap: pbr.roughnessMap,
+          roughness: 0.88
+        });
 
   const archMesh = new THREE.Mesh(geo, stoneMat);
   archMesh.castShadow = true;

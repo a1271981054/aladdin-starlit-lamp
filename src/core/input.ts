@@ -9,6 +9,7 @@ export class InputController {
   private sprintActive = false;
   private touchSprint = false;
   private walkHeld = false;
+  private moveStartedAt = 0;
   private cameraPointerId: number | null = null;
   private downX = 0;
   private downY = 0;
@@ -209,6 +210,7 @@ export class InputController {
     this.ascendHeld = false;
     this.sprintActive = false;
     this.touchSprint = false;
+    this.moveStartedAt = 0;
     this.walkHeld = false;
     this.rawJoyX = 0;
     this.rawJoyZ = 0;
@@ -247,26 +249,17 @@ export class InputController {
   public getDesiredSpeedMode(): { mode: SpeedMode; move: { x: number; z: number }; mag: number } {
     const move = this.getMoveVector();
     const mag = Math.hypot(move.x, move.z);
-    if (mag <= 0.05) {
+    if (this.worldInputLocked || mag <= 0.05) {
+      this.moveStartedAt = 0;
       return { mode: 'idle', move, mag };
     }
-    if (this.isSprinting()) {
+    const now = performance.now();
+    if (this.moveStartedAt === 0) this.moveStartedAt = now;
+    // Default is a walk; hold a direction for 3 s and the hero breaks into a sprint.
+    if (this.isSprinting() || now - this.moveStartedAt >= 3000) {
       return { mode: 'sprint', move, mag };
     }
-    const joyMag = Math.hypot(this.joyX, this.joyZ);
-    const keyMoving =
-      this.keys.has('KeyW') ||
-      this.keys.has('ArrowUp') ||
-      this.keys.has('KeyS') ||
-      this.keys.has('ArrowDown') ||
-      this.keys.has('KeyA') ||
-      this.keys.has('ArrowLeft') ||
-      this.keys.has('KeyD') ||
-      this.keys.has('ArrowRight');
-    if (this.walkHeld || (!keyMoving && joyMag > 0.05 && joyMag < 0.48)) {
-      return { mode: 'walk', move, mag };
-    }
-    return { mode: 'jog', move, mag };
+    return { mode: 'walk', move, mag };
   }
 
   public consumeInteract(): boolean {

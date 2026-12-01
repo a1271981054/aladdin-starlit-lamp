@@ -18,6 +18,7 @@ export interface CircleCollider {
   x: number;
   z: number;
   radius: number;
+  minY?: number;
   maxY?: number;
 }
 
@@ -33,6 +34,7 @@ export interface SpeedTierConfig {
   walkSpeed?: number;
   jogSpeed?: number;
   sprintSpeed?: number;
+  swimming?: boolean;
 }
 
 export interface CharacterBody {
@@ -166,6 +168,7 @@ export function resolveHorizontalCollisions(
     if (world.circles) {
       for (const c of world.circles) {
         if (c.radius <= 0) continue;
+        if (c.minY !== undefined && pos.y + 1.6 <= c.minY) continue;
         if (c.maxY !== undefined && pos.y >= c.maxY) continue;
         const dx = pos.x - c.x;
         const dz = pos.z - c.z;
@@ -206,6 +209,7 @@ export function stepCharacterPhysics(
   const walkSpeed = typeof speedConfig === 'number' ? speedConfig * 0.46 : (speedConfig.walkSpeed ?? 2.4);
   const jogSpeed = typeof speedConfig === 'number' ? speedConfig : (speedConfig.jogSpeed ?? 5.4);
   const sprintSpeed = typeof speedConfig === 'number' ? speedConfig * 1.6 : (speedConfig.sprintSpeed ?? 8.8);
+  const swimming = typeof speedConfig !== 'number' && Boolean(speedConfig.swimming);
 
   const prevYaw = player.rotation.y;
   const prevGrounded = body.grounded;
@@ -224,24 +228,10 @@ export function stepCharacterPhysics(
 
   const { mode, move, mag } = input.getDesiredSpeedMode();
 
-  // Zelda stamina drain during active sprint, smooth recovery otherwise
-  let effectiveMode = mode;
-  if (effectiveMode === 'sprint' && !body.staminaExhausted && body.stamina > 0.01) {
-    body.stamina = Math.max(0, body.stamina - dt * 0.18);
-    if (body.stamina <= 0.005) {
-      body.stamina = 0;
-      body.staminaExhausted = true;
-      effectiveMode = 'jog';
-    }
-  } else {
-    if (effectiveMode === 'sprint' && body.staminaExhausted) {
-      effectiveMode = 'jog';
-    }
-    body.stamina = Math.min(1, body.stamina + dt * 0.34);
-    if (body.staminaExhausted && body.stamina >= 0.32) {
-      body.staminaExhausted = false;
-    }
-  }
+  // Continuous sprint: the HUD no longer shows a stamina rail, so auto-sprint stays on.
+  const effectiveMode = mode;
+  body.stamina = 1;
+  body.staminaExhausted = false;
 
   let targetSpeed = 0;
   if (effectiveMode === 'walk') {
@@ -316,62 +306,62 @@ export function stepCharacterPhysics(
 
   resolveHorizontalCollisions(player.position, body.radius, world, true, prevX, prevZ, player.position.y);
 
-  // Compute walkable floor height including any elevated ledge topY
-  let floorY = world.getGroundY ? world.getGroundY(player.position.x, player.position.z) : 0;
-  const r = body.radius;
-  for (const box of world.colliders) {
-    if (box.topY !== undefined && player.position.y >= box.topY - 0.18) {
-      if (
-        player.position.x >= box.minX - r * 0.5 &&
-        player.position.x <= box.maxX + r * 0.5 &&
-        player.position.z >= box.minZ - r * 0.5 &&
-        player.position.z <= box.maxZ + r * 0.5
-      ) {
-        floorY = Math.max(floorY, box.topY);
-      }
-    }
-  }
-
-  // Gravity & Jump with landing impact capture
-  if (body.grounded) {
-    body.coyoteTimer = 0.1;
-  } else {
-    body.coyoteTimer = Math.max(0, body.coyoteTimer - dt);
-  }
-
-  if (input.consumeJump() && body.coyoteTimer > 0) {
-    body.vy = 7.4;
+  if (swimming) {
+    // Water physics supplies the float height after this horizontal step.
+    input.consumeJump();
+    body.vy = 0;
     body.grounded = false;
     body.coyoteTimer = 0;
-    body.justJumped = true;
-    body.landTimer = 0;
-  }
-
-  body.vy -= 22.0 * dt;
-  player.position.y += body.vy * dt;
-
-  // Smooth stair & ramp descent ground-stick: prevent hopping or fall-clipping down steps
-  if (
-    prevGrounded &&
-    !body.justJumped &&
-    body.vy <= 0 &&
-    player.position.y > floorY &&
-    player.position.y - floorY <= MAX_STEP_DOWN
-  ) {
-    player.position.y = floorY;
-    body.vy = 0;
-    body.grounded = true;
-  } else if (player.position.y <= floorY) {
-    player.position.y = floorY;
-    if (!prevGrounded && prevVy < -3.0) {
-      body.landTimer = 0.24;
-      body.landImpact = Math.min(1, Math.abs(prevVy) / 11.5);
-      body.justLanded = true;
-    }
-    body.vy = 0;
-    body.grounded = true;
   } else {
-    body.grounded = false;
+    // Compute walkable floor height including any elevated ledge topY.
+    let floorY = world.getGroundY ? world.getGroundY(player.position.x, player.position.z) : 0;
+    const r = body.radius;
+    for (const box of world.colliders) {
+      if (box.topY !== undefined && player.position.y >= box.topY - 0.18) {
+        if (
+          player.position.x >= box.minX - r * 0.5 &&
+          player.position.x <= box.maxX + r * 0.5 &&
+          player.position.z >= box.minZ - r * 0.5 &&
+          player.position.z <= box.maxZ + r * 0.5
+        ) {
+          floorY = Math.max(floorY, box.topY);
+        }
+      }
+    }
+
+    // Gravity & jump with landing impact capture.
+    if (body.grounded) {
+      body.coyoteTimer = 0.1;
+    } else {
+      body.coyoteTimer = Math.max(0, body.coyoteTimer - dt);
+    }
+
+    if (input.consumeJump() && body.coyoteTimer > 0) {
+      body.vy = 7.4;
+      body.grounded = false;
+      body.coyoteTimer = 0;
+      body.justJumped = true;
+      body.landTimer = 0;
+    }
+
+    body.vy -= 22.0 * dt;
+    player.position.y += body.vy * dt;
+
+    // Keep the player attached on stair descents within one step height.
+    const onDownStep = prevGrounded && !body.justJumped && body.vy <= 0 &&
+      player.position.y > floorY && player.position.y - floorY <= MAX_STEP_DOWN;
+    if (onDownStep || player.position.y <= floorY) {
+      player.position.y = floorY;
+      if (!prevGrounded && prevVy < -3.0) {
+        body.landTimer = 0.24;
+        body.landImpact = Math.min(1, Math.abs(prevVy) / 11.5);
+        body.justLanded = true;
+      }
+      body.vy = 0;
+      body.grounded = true;
+    } else {
+      body.grounded = false;
+    }
   }
 
   // Compute effective horizontal speed (zero out component blocked flat against wall)

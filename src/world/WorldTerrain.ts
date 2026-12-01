@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { WorldPin } from './Minimap';
-import { createDesertSandPBR } from '../core/textures';
+import { pbr } from '../core/pbrMaterials';
+import { distanceToPath, GROVES, HARBOR_SEA, OASIS_POOL, WALKABLE_BUILDINGS } from './WorldLayout';
 
 /** 420m × 420m playable world (was 240m × 240m). */
 export const WORLD_BOUND = 200;
@@ -30,24 +31,37 @@ export const REGION_ANCHORS: Record<RegionId, RegionAnchor> = {
 };
 
 export const HARBOR_ANCHOR = {
-  quay: { x: 0, z: 102 },
-  pier: { x: 8, z: 130 },
-  lighthouse: { x: -36, z: 122 },
+  quay: { x: 0, z: 104, width: 68, depth: 20, y: 0.6 },
+  pier: { x: 0, minZ: 113.5, maxZ: 148.5, halfWidth: 2.7 },
+  lighthouse: { x: -29.4, z: 110 },
   sailor: { x: -6, z: 96 },
-  shipA: { x: 22, z: 140 },
-  shipB: { x: -12, z: 148 }
+  shipA: { x: 8.6, z: 135 },
+  shipB: { x: -9.0, z: 146 }
 };
+
+// Cliff widths are proportional to their authored height. The fronts face the basin.
+export const CANYON_WALLS = [
+  [-68, 43, 15.5, -Math.PI / 2 + 0.18],
+  [-94, 43, 17.8, 0],
+  [-117, 43, 19.3, 0],
+  [-140, 59, 19.0, Math.PI / 2 + 0.12],
+  [-145, 83, 21.2, Math.PI / 2],
+  [-139, 107, 19.4, Math.PI / 2 - 0.28],
+  [-117, 123, 18.6, Math.PI],
+  [-89, 126, 16.8, Math.PI],
+  [-63, 112, 15.8, -Math.PI / 2 + 0.22]
+] as const;
 
 export const CANYON_ANCHOR = {
   floor: { x: -100, z: 82, y: -3.1 },
-  camp: { x: -96, z: 78 },
+  camp: { x: -105, z: 92 },
   barricade: { x: 46, z: -4 },
   ambush: { x: -78, z: 62 },
   lookout: { x: -114, z: 92 }
 };
 
 export const RUINS_ANCHOR = {
-  temple: { x: -105, z: -86, y: 1.2 },
+  temple: { x: -105, z: -92, y: 1.45 },
   sundial: { x: -105, z: -76, y: 1.2 },
   hatch: { x: -122, z: -70, y: 1.2 },
   astronomer: { x: -100, z: -70, y: 1.2 }
@@ -62,9 +76,9 @@ export interface SkyIsleSpec {
 }
 
 export const SKY_ISLES: SkyIsleSpec[] = [
-  { id: 'isle_a', x: -24, z: 34, y: 24, radius: 13 },
-  { id: 'isle_b', x: 8, z: 50, y: 30, radius: 14 },
-  { id: 'isle_c', x: -48, z: 24, y: 36, radius: 11 }
+  { id: 'isle_a', x: -24, z: 34, y: 24, radius: 8.0 },
+  { id: 'isle_b', x: 8, z: 50, y: 30, radius: 8.6 },
+  { id: 'isle_c', x: -48, z: 24, y: 36, radius: 7.4 }
 ];
 
 /** Shrine island used as the final stop of the dual magic-carpet date. */
@@ -75,13 +89,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/**
- * Analytic fallback terrain for the 420m world.
- *
- * This is only the *collision/height placeholder* until the sculpted
- * `terrain_*.glb` tiles stream in: once they exist, `GroundHeightField` bakes
- * their real surfaces with raycasts and overrides this function cell by cell.
- */
+/** Continuous terrain shared by the visible ground and the height sampler. */
 export function analyticGroundY(x: number, z: number): number {
   const distPlaza = Math.hypot(x, z);
   let y = 0;
@@ -96,41 +104,24 @@ export function analyticGroundY(x: number, z: number): number {
   }
 
   // --- eastern oasis basin -------------------------------------------------
-  const distOasis = Math.hypot(x - 42, z - 18);
+  const { x: poolX, z: poolZ, radius: poolRadius, surfaceY: poolY, depth: poolDepth } = OASIS_POOL;
+  const distOasis = Math.hypot(x - poolX, z - poolZ);
   if (distOasis < 17) {
-    const basin = 1 - smoothstep(6, 17, distOasis);
-    y = y * (1 - basin) + -0.45 * basin;
+    const basin = 1 - smoothstep(poolRadius, 17, distOasis);
+    const bedY = poolY - 0.02 - poolDepth * Math.max(0, 1 - (distOasis / poolRadius) ** 2);
+    y = THREE.MathUtils.lerp(y, bedY, basin);
   }
 
   // --- Lion Cave plateau + interior dais -----------------------------------
   if (x >= 50 && x <= 112 && z >= -40 && z <= 6) {
     const inVault = smoothstep(50, 58, x) * (1 - smoothstep(2, 16, Math.abs(z + 16) - 8));
     y = y * (1 - inVault) + 0.06 * inVault;
-    const distDais = Math.hypot(x - 83, z + 16);
-    if (distDais <= 2.6) y = Math.max(y, 0.78);
-    else if (distDais <= 4.35) y = Math.max(y, 0.06 + (1 - (distDais - 2.6) / 1.75) * 0.72);
   }
 
-  // --- western rooftop terrace (y = 3.2) + eastern ramp --------------------
-  if (x <= -22 && x >= -62 && z >= -24 && z <= 4) {
-    const sideMask = 1 - smoothstep(10, 14, Math.abs(z + 10));
-    if (x <= -36 && x >= -60 && Math.abs(z + 10) <= 12) {
-      y = Math.max(y, 3.2);
-    } else if (x > -36 && x <= -23 && sideMask > 0) {
-      const rampT = Math.max(0, Math.min(1, (-23 - x) / 13));
-      y = Math.max(y, rampT * 3.2 * sideMask);
-    }
-  }
-
-  // --- northern marble palace (y = 2.8) + 14-step grand ramp ---------------
-  if (Math.abs(x) <= 27 && z <= -35 && z >= -92) {
-    if (z <= -49 && z >= -90 && Math.abs(x) <= 25) {
-      y = Math.max(y, 2.8);
-    } else if (z > -49 && z <= -36 && Math.abs(x) <= 10) {
-      const rampT = Math.max(0, Math.min(1, (-36 - z) / 13));
-      y = Math.max(y, rampT * 2.8);
-    }
-  }
+  // Foundations sit on level sand. Their stairs and floors provide support above it.
+  const terraceGrade = smoothstep(-70, -61, x) * (1 - smoothstep(-22, -16, x)) * (1 - smoothstep(13, 20, Math.abs(z + 10)));
+  const palaceGrade = (1 - smoothstep(24, 33, Math.abs(x))) * smoothstep(-95, -86, z) * (1 - smoothstep(-36, -29, z));
+  y *= 1 - Math.max(terraceGrade, palaceGrade);
 
   // --- southern crescent harbour: quay -> beach -> sea ---------------------
   if (z > 70) {
@@ -160,29 +151,46 @@ export function analyticGroundY(x: number, z: number): number {
     y = Math.max(y, mound);
   }
 
+  if (z > 96) {
+    const sea = HARBOR_SEA;
+    const distSea = Math.hypot(x - sea.x, z - sea.z);
+    const bedY = sea.surfaceY - 0.02 - sea.depth * Math.max(0, 1 - (distSea / sea.radius) ** 2);
+    y = THREE.MathUtils.lerp(y, bedY, 1 - smoothstep(sea.radius, sea.radius + 3, distSea));
+  }
+
+  for (const plan of WALKABLE_BUILDINGS) {
+    if (plan.padY === undefined) continue;
+    const radius = Math.hypot(plan.width, plan.depth) * 0.5 + 1.4;
+    const dist = Math.hypot(x - plan.x, z - plan.z);
+    const pad = 1 - smoothstep(radius, radius + 5, dist);
+    y = THREE.MathUtils.lerp(y, plan.padY, pad);
+  }
+
   return y;
 }
 
-/**
- * Low-poly fallback terrain shell, replaced visually by `terrain_*.glb` tiles
- * once they are produced. Kept to a single draw call.
- */
-export function createFallbackTerrain(): THREE.Mesh {
-  const sandPBR = createDesertSandPBR(42, 42);
-  const geo = new THREE.PlaneGeometry(WORLD_BOUND * 2.08, WORLD_BOUND * 2.08, 168, 168);
+/** Continuous sand, shoreline, and canyon floor in one draw call. */
+export function createFallbackTerrain(): { mesh: THREE.Mesh; getY: (x: number, z: number) => number } {
+  const extent = WORLD_BOUND * 1.04;
+  const divisions = 320;
+  const stride = divisions + 1;
+  const geo = new THREE.PlaneGeometry(extent * 2, extent * 2, divisions, divisions);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
-  const colSand = new THREE.Color(0xf2cfa2);
+  const colSand = new THREE.Color(0xffffff);
   const colOasis = new THREE.Color(0x6da654);
   const colCave = new THREE.Color(0x5a6594);
-  const colCanyon = new THREE.Color(0xa8502f);
+  const colCanyon = new THREE.Color(0xc68b69);
   const colHarbor = new THREE.Color(0xe8d3a6);
   const colRuins = new THREE.Color(0xd8c08f);
+  const colTrail = new THREE.Color(0xbc9563);
+  const colPavedTrail = new THREE.Color(0xc6aa83);
+  const colGrove = new THREE.Color(0x98a867);
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
-    pos.setY(i, analyticGroundY(x, z) - (Math.hypot(x, z) < 28 ? 0.22 : 0));
+    pos.setY(i, analyticGroundY(x, z));
     const c = colSand.clone();
     const oasisMix = 1 - smoothstep(10, 22, Math.hypot(x - 42, z - 18));
     const caveMix = x > 60 && Math.abs(z + 16) < 16 ? smoothstep(60, 74, x) * 0.85 : 0;
@@ -194,60 +202,64 @@ export function createFallbackTerrain(): THREE.Mesh {
       .lerp(colCanyon, canyonMix * 0.9)
       .lerp(colHarbor, harborMix)
       .lerp(colRuins, ruinsMix * 0.5);
+    for (const grove of GROVES) {
+      const distance = Math.hypot(x - grove.x, z - grove.z);
+      if (distance > grove.radius + 2.6) continue;
+      c.lerp(colGrove, 0.45 * (1 - smoothstep(grove.radius * 0.45, grove.radius + 2.6, distance)));
+    }
+    c.lerp(colTrail, 0.95 * (1 - smoothstep(-0.9, 1.2, distanceToPath(x, z, false))));
+    c.lerp(colPavedTrail, 1 - smoothstep(-0.9, 1.2, distanceToPath(x, z, true)));
     colors[i * 3] = c.r;
     colors[i * 3 + 1] = c.g;
     colors[i * 3 + 2] = c.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(
-    geo,
-    new THREE.MeshStandardMaterial({
-      map: sandPBR.map,
-      bumpMap: sandPBR.bumpMap,
-      bumpScale: 0.09,
-      roughnessMap: sandPBR.roughnessMap,
-      roughness: 0.9,
-      vertexColors: true
-    })
+  // Shared CC0 sand: identical material on the fallback shell and region plates so
+  // there is no visible seam, with a second high-frequency layer breaking the tiling.
+  const sandMat = pbr(
+    { id: 'warmsand', repeat: 69, normalStrength: 0.7, roughness: 0.95, useRoughnessMap: false },
+    0xe0bf8a,
+    { base: './textures/pbr/sand_diff', repeat: 400, weight: 0.42 }
   );
+  sandMat.vertexColors = true;
+  const mesh = new THREE.Mesh(geo, sandMat);
   mesh.receiveShadow = true;
   mesh.name = 'fallbackTerrain';
   mesh.userData.isFallbackTerrain = true;
-  return mesh;
+  const cellsPerMetre = divisions / (extent * 2);
+  const getY = (x: number, z: number): number => {
+    if (x < -extent || x > extent || z < -extent || z > extent) return analyticGroundY(x, z);
+    const gx = (x + extent) * cellsPerMetre;
+    const gz = (z + extent) * cellsPerMetre;
+    const col = Math.min(divisions - 1, Math.floor(gx));
+    const row = Math.min(divisions - 1, Math.floor(gz));
+    const tx = gx - col;
+    const tz = gz - row;
+    const vertex = row * stride + col;
+    const east = pos.getY(vertex + 1);
+    const south = pos.getY(vertex + stride);
+    if (tx + tz <= 1) return pos.getY(vertex) * (1 - tx - tz) + east * tx + south * tz;
+    return pos.getY(vertex + stride + 1) * (tx + tz - 1) + east * (1 - tz) + south * (1 - tx);
+  };
+  return { mesh, getY };
 }
 
-/** 40m modular terrain tile placements (GLB-first, art replaces the fallback shell). */
-export interface TerrainTileSpec {
+/** Small dioramas placed alongside routes, at their original proportions. */
+interface TerrainScenerySpec {
   name: string;
   x: number;
   z: number;
-  size: number;
+  height: number;
   rotY: number;
+  sink: number;
 }
 
-export const TERRAIN_TILES: TerrainTileSpec[] = [
-  // eastern + western desert ring
-  { name: 'terrain_dune_ridge_a', x: 80, z: 40, size: 40, rotY: 0 },
-  { name: 'terrain_dune_ridge_b', x: 80, z: 80, size: 40, rotY: 1.2 },
-  { name: 'terrain_dune_ridge_a', x: 120, z: 40, size: 40, rotY: 2.1 },
-  { name: 'terrain_dune_ridge_b', x: -100, z: -10, size: 40, rotY: 0.6 },
-  { name: 'terrain_dune_ridge_a', x: -140, z: -50, size: 40, rotY: 1.7 },
-  { name: 'terrain_dune_ridge_b', x: -150, z: 100, size: 40, rotY: 0.3 },
-  { name: 'terrain_dune_ridge_a', x: 60, z: -100, size: 40, rotY: 2.6 },
-  { name: 'terrain_dune_ridge_b', x: 120, z: -80, size: 40, rotY: 1.1 },
-  { name: 'terrain_dune_ridge_a', x: -60, z: 140, size: 40, rotY: 0.9 },
-  { name: 'terrain_dune_ridge_b', x: 100, z: -150, size: 40, rotY: 2.2 },
-  // oasis basin
-  { name: 'terrain_oasis_basin', x: 42, z: 18, size: 40, rotY: 0 },
-  // harbour coast
-  { name: 'terrain_harbor_coast', x: 40, z: 110, size: 40, rotY: 0 },
-  { name: 'terrain_harbor_coast', x: -40, z: 110, size: 40, rotY: 0.2 },
-  // canyon cliffs
-  { name: 'terrain_canyon_cliff', x: -70, z: 50, size: 40, rotY: 0.4 },
-  { name: 'terrain_canyon_cliff', x: -130, z: 50, size: 40, rotY: 1.9 },
-  { name: 'terrain_canyon_cliff', x: -70, z: 120, size: 40, rotY: 2.7 },
-  { name: 'terrain_canyon_cliff', x: -130, z: 120, size: 40, rotY: 0.8 }
+export const TERRAIN_SCENERY: TerrainScenerySpec[] = [
+  { name: 'terrain_oasis_basin', x: 61, z: 16, height: 5.0, rotY: -Math.PI / 2, sink: 0.25 },
+  { name: 'terrain_dune_ridge_a', x: -119, z: -117, height: 2.8, rotY: Math.PI / 2, sink: 0.8 },
+  { name: 'terrain_dune_ridge_b', x: -133, z: -108, height: 4.2, rotY: -Math.PI / 2, sink: 1.45 },
+  { name: 'terrain_dune_ridge_b', x: 105, z: 69, height: 4.7, rotY: Math.PI / 2, sink: 1.65 }
 ];
 
 /**
@@ -307,7 +319,7 @@ export const WORLD_PINS: WorldPin[] = [
     image: './scenes/scene_ch1_dusk_bazaar.jpg',
     x: 0,
     z: 100,
-    y: 0.1,
+    y: HARBOR_ANCHOR.quay.y,
     color: '#3fc7d6'
   },
   {
@@ -328,7 +340,7 @@ export const WORLD_PINS: WorldPin[] = [
     tag: '昼夜解谜',
     image: './scenes/scene_ch4a_sunset_palace.jpg',
     x: -105,
-    z: -76,
+    z: -70,
     y: 1.3,
     color: '#9b8cff'
   },
@@ -338,9 +350,9 @@ export const WORLD_PINS: WorldPin[] = [
     sublabel: '高空 y=24~42 · 魔毯专属',
     tag: '空中探索',
     image: './scenes/scene_ch3_magic_carpet_sky.jpg',
-    x: 8,
-    z: 50,
-    y: 30,
+    x: SKY_SHRINE.x,
+    z: SKY_SHRINE.z,
+    y: SKY_SHRINE.y,
     color: '#7fe6ff'
   }
 ];

@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { createClothCape } from './cape';
+import { prepareDistanceLod } from './distanceLod';
+import { ALL_MODEL_NAMES } from './modelManifest';
 import { bindStaticNpc } from './npcSkin';
 
 export interface RigData {
@@ -111,6 +113,45 @@ function loadWithTimeout<T>(promise: Promise<T>, timeoutMs = 12000): Promise<T> 
   });
 }
 
+/**
+ * Post-processes a parsed GLB into the shared cache entry used at runtime
+ * (shadow flags, static-NPC skinning fallback, rigidity / high-poly detection).
+ * Both the runtime loader and the boot preloader go through here, so a scene
+ * parsed by the preloader behaves exactly like one loaded lazily.
+ */
+function buildSceneEntry(
+  modelName: string,
+  gltf: Pick<GLTF, 'scene' | 'animations' | 'asset'>
+): CachedSceneEntry {
+  const skipShadow = NO_SHADOW_MODELS.has(modelName);
+  const allowsDistanceLod = gltf.asset.generator !== 'aladdin-voxel-decimator';
+  const hadSkin = Boolean(gltf.scene.getObjectByProperty('isSkinnedMesh', true));
+  if (!hadSkin && npcModels.has(modelName)) bindStaticNpc(gltf.scene, modelName);
+  gltf.scene.userData.originalSkin = hadSkin;
+  let hasSkinned = false;
+  let totalVerts = 0;
+  gltf.scene.traverse((obj) => {
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+      hasSkinned = true;
+    }
+    if ((obj as THREE.Mesh).isMesh) {
+      const mesh = obj as THREE.Mesh;
+      mesh.userData.sharedAsset = true;
+      mesh.userData.allowsDistanceLod = allowsDistanceLod;
+      const vCount = mesh.geometry?.attributes?.position?.count ?? 0;
+      totalVerts += vCount;
+      mesh.castShadow = !skipShadow && vCount < 65000;
+      mesh.receiveShadow = true;
+    }
+  });
+  return {
+    scene: gltf.scene,
+    hasSkinned,
+    isHighPoly: !skipShadow && totalVerts >= 65000,
+    animations: gltf.animations ?? []
+  };
+}
+
 async function getCachedScene(modelName: string): Promise<CachedSceneEntry | null> {
   const hit = sceneCache.get(modelName);
   if (hit) return hit;
@@ -119,39 +160,12 @@ async function getCachedScene(modelName: string): Promise<CachedSceneEntry | nul
   if (inflight) return inflight;
 
   const url = `./models/${modelName}.glb`;
-  const skipShadow = NO_SHADOW_MODELS.has(modelName);
   const task = (async (): Promise<CachedSceneEntry | null> => {
     try {
-      const gltf = await loadWithTimeout(loader.loadAsync(url), 12000);
-      const hadSkin = Boolean(gltf.scene.getObjectByProperty('isSkinnedMesh', true));
-      if (!hadSkin && npcModels.has(modelName)) bindStaticNpc(gltf.scene, modelName);
-      gltf.scene.userData.originalSkin = hadSkin;
-      let hasSkinned = false;
-      let totalVerts = 0;
-      gltf.scene.traverse((obj) => {
-        if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
-          hasSkinned = true;
-        }
-        if ((obj as THREE.Mesh).isMesh) {
-          const mesh = obj as THREE.Mesh;
-          mesh.userData.sharedAsset = true;
-          const vCount = mesh.geometry?.attributes?.position?.count ?? 0;
-          totalVerts += vCount;
-          mesh.castShadow = !skipShadow && vCount < 65000;
-          mesh.receiveShadow = true;
-          const mat = mesh.material;
-          if (mat && !Array.isArray(mat) && 'roughness' in mat) {
-            const std = mat as THREE.MeshStandardMaterial;
-            std.roughness = Math.min(std.roughness, 0.82);
-          }
-        }
-      });
-      const entry: CachedSceneEntry = {
-        scene: gltf.scene,
-        hasSkinned,
-        isHighPoly: !skipShadow && totalVerts >= 65000,
-        animations: gltf.animations ?? []
-      };
+      // 30s: low-end phones can starve the main thread while building the world,
+      // and a too-short timeout silently swaps the art for a placeholder.
+      const gltf = await loadWithTimeout(loader.loadAsync(url), 30000);
+      const entry = buildSceneEntry(modelName, gltf);
       sceneCache.set(modelName, entry);
       return entry;
     } catch {
@@ -179,7 +193,10 @@ export async function loadModelOrFallback(
   extraRotY = -Math.PI / 2
 ): Promise<THREE.Group> {
   const substitute = substituteNpc[modelName];
-  const entry = await getCachedScene(modelName) ?? (substitute ? await getCachedScene(substitute) : null);
+  const canLoadPrimary = !substitute || ALL_MODEL_NAMES.includes(modelName);
+  if (!canLoadPrimary) reportMissingAsset(modelName);
+  const primary = canLoadPrimary ? await getCachedScene(modelName) : null;
+  const entry = primary ?? (substitute ? await getCachedScene(substitute) : null);
   if (!entry) return fallbackFactory();
 
   const root = (entry.hasSkinned ? SkeletonUtils.clone(entry.scene) : entry.scene.clone(true)) as THREE.Group;
@@ -281,55 +298,9 @@ export async function loadEnvModel(
   fallbackFactory: () => THREE.Group,
   extraRotY = 0
 ): Promise<THREE.Group> {
-  return loadModelOrFallback(modelName, targetHeight, fallbackFactory, extraRotY);
-}
-
-/**
- * Loads a modular terrain tile (`terrain_*.glb`) while preserving the authored
- * ground pivot: the result is scaled so its XZ bounding box matches the target
- * footprint, horizontally centred on (0,0) and its lowest point sits at y = 0.
- * Terrain art is authored at 40m x 40m with the reference plane at Z=0, so once
- * the real GLB lands this is a 1:1 fit with no visible stretch.
- */
-export async function loadTerrainTile(
-  modelName: string,
-  targetSizeX: number,
-  targetSizeZ: number,
-  fallbackFactory: () => THREE.Group
-): Promise<{ root: THREE.Group; usedGlb: boolean }> {
-  const entry = await getCachedScene(modelName);
-  const wrapper = new THREE.Group();
-  if (!entry) {
-    wrapper.add(fallbackFactory());
-    wrapper.userData.usedGlb = false;
-    wrapper.userData.isTerrainTile = true;
-    return { root: wrapper, usedGlb: false };
-  }
-  const root = (entry.hasSkinned ? SkeletonUtils.clone(entry.scene) : entry.scene.clone(true)) as THREE.Group;
-  root.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(root);
-  const size = box.getSize(new THREE.Vector3());
-  const sx = size.x > 0.001 ? targetSizeX / size.x : 1;
-  const sz = size.z > 0.001 ? targetSizeZ / size.z : 1;
-  root.scale.set(sx, (sx + sz) * 0.5, sz);
-  root.updateMatrixWorld(true);
-  const box2 = new THREE.Box3().setFromObject(root);
-  const center2 = box2.getCenter(new THREE.Vector3());
-  root.position.x -= center2.x;
-  root.position.z -= center2.z;
-  root.position.y -= box2.min.y;
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh) {
-      mesh.receiveShadow = true;
-      mesh.castShadow = false;
-    }
-  });
-  wrapper.add(root);
-  wrapper.userData.usedGlb = true;
-  wrapper.userData.isTerrainTile = true;
-  wrapper.userData.gameplayGround = true;
-  return { root: wrapper, usedGlb: true };
+  const model = await loadModelOrFallback(modelName, targetHeight, fallbackFactory, extraRotY);
+  if (model.userData.isCustomGlb) prepareDistanceLod(model);
+  return model;
 }
 
 /** Warms the shared cache for a batch of model names without cloning. */
@@ -340,4 +311,17 @@ export async function preloadModels(names: string[]): Promise<void> {
 /** True when the GLB exists in the shared cache (loaded at least once). */
 export function isAssetCached(modelName: string): boolean {
   return sceneCache.has(modelName);
+}
+
+/**
+ * Seeds the shared scene cache with a GLB that `src/core/preloader.ts` already
+ * fetched and parsed during the boot loading screen, so world construction can
+ * clone it without a second network round-trip or a second parse.
+ */
+export function seedSceneCache(
+  modelName: string,
+  gltf: Pick<GLTF, 'scene' | 'animations' | 'asset'>
+): void {
+  if (sceneCache.has(modelName) || inflightCache.has(modelName)) return;
+  sceneCache.set(modelName, buildSceneEntry(modelName, gltf));
 }

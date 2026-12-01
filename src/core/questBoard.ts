@@ -1,263 +1,291 @@
-import { questArtwork, type QuestArtwork } from './questArtwork';
 import type { QuestInfo } from './types';
 
-const SLIDE_INTERVAL_MS = 4800;
+export interface QuestBoardStatus {
+  playerX?: number;
+  playerZ?: number;
+  shards?: number;
+  maxShards?: number;
+}
+
+const CATEGORY_LABEL: Record<QuestInfo['category'], string> = {
+  main: '主线任务',
+  side: '支线任务'
+};
+
+function pretty(text: string): string {
+  return text.replace(/[【“]/g, '「').replace(/[】”]/g, '」');
+}
+
+function questTitle(text: string): string {
+  return pretty(text.replace(/^\s*(?:【[^】]*】|「[^」]*」)\s*/, ''));
+}
 
 export class QuestBoard {
   private quests: QuestInfo[] = [];
-  private category: QuestInfo['category'] = 'main';
   private trackedId = '';
+  private category: QuestInfo['category'] = 'main';
   private selected?: QuestInfo;
-  private slides: QuestArtwork[] = [];
-  private slide = 0;
-  private touchStart?: { x: number; y: number };
+  private status: QuestBoardStatus = {};
   private restoreFocus?: HTMLElement;
-  private slideTimer?: number;
-  private playbackOverride?: boolean;
-  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  private readonly browser: HTMLElement;
+  private readonly root: HTMLElement;
   private readonly list: HTMLElement;
-  private readonly detail: HTMLElement;
-  private readonly listToggle: HTMLButtonElement;
-  private readonly track: HTMLButtonElement;
+  private readonly mobileList: HTMLElement;
   private readonly art: HTMLImageElement;
-  private readonly count: HTMLElement;
-  private readonly next: HTMLButtonElement;
-  private readonly play: HTMLButtonElement;
+  private readonly titleEl: HTMLElement;
+  private readonly metaEl: HTMLElement;
+  private readonly descEl: HTMLElement;
+  private readonly countEl: HTMLElement;
+  private readonly bar: HTMLElement;
+  private readonly rewardsEl: HTMLElement;
+  private readonly trackBtn: HTMLButtonElement;
+  private readonly trackLabel: HTMLElement;
+  private readonly shardsEl: HTMLElement;
   private readonly tabs: HTMLButtonElement[];
-  private readonly selectionByCategory: Partial<Record<QuestInfo['category'], string>> = {};
+  private readonly onTrack: (id: string) => void;
+  private readonly onViewportChange = (): void => this.syncOrientation();
 
-  constructor(private readonly root: HTMLElement, onTrack: (id: string) => void) {
-    this.browser = this.element('qb-browser');
-    this.list = this.element('qb-list');
-    this.detail = this.element('qb-detail');
-    this.listToggle = this.element('qb-toggle-list');
-    this.track = this.element('qb-track');
-    this.art = this.element('qb-art');
-    this.count = this.element('qb-image-count');
-    this.next = this.element('qb-next');
-    this.play = this.element('qb-play');
-    this.tabs = [this.element('tab-qb-main'), this.element('tab-qb-side')];
-    this.root.addEventListener('keydown', (event) => {
-      if (event.key !== 'Tab') return;
-      const controls = Array.from(this.root.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
-        .filter((button) => button.getClientRects().length);
-      const boundary = event.shiftKey ? controls.at(0) : controls.at(-1);
-      if (boundary !== document.activeElement) return;
-      event.preventDefault();
-      (event.shiftKey ? controls.at(-1) : controls.at(0))?.focus();
-    });
-    this.tabs.forEach((tab, i) => tab.addEventListener('click', () => {
-      const category = i === 0 ? 'main' : 'side';
-      if (this.category !== category) {
+  constructor(root: HTMLElement, onTrack: (id: string) => void) {
+    this.root = root;
+    this.onTrack = onTrack;
+    this.list = this.element('qb2-list');
+    this.mobileList = this.element('qb2-list-mobile');
+    this.art = this.element<HTMLImageElement>('qb2-art');
+    this.titleEl = this.element('qb2-title');
+    this.metaEl = this.element('qb2-meta');
+    this.descEl = this.element('qb2-desc');
+    this.countEl = this.element('qb2-count');
+    this.bar = this.element('qb2-bar');
+    this.rewardsEl = this.element('qb2-rewards');
+    this.trackBtn = this.element<HTMLButtonElement>('qb2-track');
+    this.trackLabel = this.element('qb2-track-label');
+    this.shardsEl = this.element('qb2-shards');
+    this.tabs = [this.element<HTMLButtonElement>('tab-qb-main'), this.element<HTMLButtonElement>('tab-qb-side')];
+
+    this.tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => {
+        const category = index === 0 ? 'main' : 'side';
+        if (this.category === category) return;
         this.category = category;
         this.renderList();
-      }
-      this.setListOpen(true);
-    }));
-    this.listToggle.addEventListener('click', () => this.setListOpen(this.browser.classList.contains('hidden')));
-    this.element('qb-list-shade').addEventListener('click', () => this.dismissList());
-    this.next.addEventListener('click', () => this.moveSlide(1));
-    this.play.addEventListener('click', () => {
-      this.playbackOverride = !this.isPlaying();
-      this.updatePlayback();
+        const next = this.filtered().find((q) => q.id === this.trackedId) ?? this.filtered()[0];
+        if (next) this.select(next);
+        else this.clearDetail();
+      });
     });
-    this.reducedMotion.addEventListener('change', () => this.updatePlayback());
-    document.addEventListener('visibilitychange', () => this.updatePlayback());
-    this.element('qb-gallery').addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      e.preventDefault();
-      this.moveSlide(e.key === 'ArrowLeft' ? -1 : 1);
-    });
-    this.art.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      this.touchStart = { x: e.clientX, y: e.clientY };
-      this.art.setPointerCapture(e.pointerId);
-    });
-    this.art.addEventListener('pointerup', (e) => {
-      const start = this.touchStart;
-      this.touchStart = undefined;
-      if (!start) return;
-      const rotated = document.body.classList.contains('force-landscape');
-      const dx = rotated ? e.clientY - start.y : e.clientX - start.x;
-      const dy = rotated ? start.x - e.clientX : e.clientY - start.y;
-      if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.4) this.moveSlide(dx < 0 ? 1 : -1);
-    });
-    this.art.addEventListener('pointercancel', () => { this.touchStart = undefined; });
-    this.track.addEventListener('click', () => {
+
+    this.trackBtn.addEventListener('click', () => {
       if (!this.selected || this.selected.completed) return;
-      onTrack(this.selected.id);
+      this.onTrack(this.selected.id);
+    });
+
+    for (const list of [this.list, this.mobileList]) {
+      list.addEventListener('click', (event) => {
+        const button = (event.target as Element).closest<HTMLElement>('[data-quest-id]');
+        if (!button) return;
+        const quest = this.quests.find((q) => q.id === button.dataset.questId);
+        if (quest) this.select(quest);
+      });
+    }
+
+    this.root.addEventListener('keydown', (event) => this.trapFocus(event));
+    window.addEventListener('resize', this.onViewportChange);
+    window.addEventListener('orientationchange', this.onViewportChange);
+    new MutationObserver(this.onViewportChange).observe(document.body, {
+      attributes: true,
+      attributeFilter: ['class']
     });
   }
 
-  open(quests: QuestInfo[], trackedId: string): void {
+  open(quests: QuestInfo[], trackedId: string, status: QuestBoardStatus = {}): void {
     this.restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     this.quests = quests;
     this.trackedId = trackedId;
+    this.status = status;
     this.category = quests.find((q) => q.id === trackedId)?.category ?? 'main';
-    this.selectionByCategory[this.category] = trackedId;
     this.root.classList.remove('hidden');
-    this.setListOpen(false, false);
+    this.syncOrientation();
     this.renderList();
+    const pool = this.filtered();
+    const initial = pool.find((q) => q.id === trackedId) ?? pool.find((q) => !q.completed) ?? pool[0];
+    if (initial) this.select(initial);
+    else this.clearDetail();
+    this.shardsEl.textContent = `${status.shards ?? 0} / ${status.maxShards ?? 12}`;
     this.tabs[this.category === 'main' ? 0 : 1].focus({ preventScroll: true });
   }
 
   close(restoreFocus = true): void {
     this.root.classList.add('hidden');
-    this.setListOpen(false, false);
     if (restoreFocus) this.restoreFocus?.focus({ preventScroll: true });
     this.restoreFocus = undefined;
   }
 
   dismissList(): boolean {
-    if (this.browser.classList.contains('hidden')) return false;
-    this.setListOpen(false);
-    return true;
+    return false;
   }
 
   private element<T extends HTMLElement = HTMLElement>(id: string): T {
     return this.root.querySelector<T>(`#${id}`)!;
   }
 
+  private filtered(): QuestInfo[] {
+    return this.quests.filter((q) => q.category === this.category);
+  }
+
   private renderList(): void {
-    const filtered = this.quests.filter((q) => q.category === this.category);
+    const pool = this.filtered();
+    for (const list of [this.list, this.mobileList]) {
+      list.replaceChildren();
+      for (const quest of pool) list.append(this.renderItem(quest));
+    }
     this.tabs.forEach((tab, index) => {
       const active = index === (this.category === 'main' ? 0 : 1);
       tab.classList.toggle('active', active);
       tab.setAttribute('aria-pressed', String(active));
     });
-    this.element('qb-list-title').textContent = this.category === 'main' ? '主线任务' : '支线与探索';
-    this.element('qb-stats').textContent = `${filtered.filter((q) => q.completed).length}/${filtered.length} 已完成`;
-    this.list.replaceChildren();
-    for (const q of filtered) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'qb-item';
-      button.dataset.questId = q.id;
-      button.innerHTML = '<span class="qb-item-marker" aria-hidden="true"></span><span class="qb-item-title"></span><span class="qb-item-status"></span>';
-      const title = q.title.replace(/^【[^】]+】/, '');
-      button.querySelector('.qb-item-title')!.textContent = title;
-      button.addEventListener('click', () => {
-        this.select(q);
-        this.setListOpen(false);
-      });
-      this.list.append(button);
-    }
-    this.list.scrollTop = 0;
-    const initial = filtered.find((q) => q.id === this.selectionByCategory[this.category]) ??
-      filtered.find((q) => q.id === this.trackedId) ?? filtered.find((q) => !q.completed) ?? filtered[0];
+    this.updateActive();
+  }
+
+  private renderItem(quest: QuestInfo): HTMLButtonElement {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'qb2-item';
+    button.dataset.questId = quest.id;
+    button.setAttribute('role', 'option');
+
+    const thumb = document.createElement('img');
+    thumb.className = 'qb2-thumb';
+    thumb.src = `./quests/${quest.id}.webp`;
+    thumb.alt = '';
+    thumb.loading = 'lazy';
+    thumb.addEventListener('error', () => {
+      thumb.src = './ui/title_key_art.jpg';
+    }, { once: true });
+
+    const main = document.createElement('span');
+    main.className = 'qb2-item-main';
+    const title = document.createElement('span');
+    title.className = 'qb2-item-title';
+    title.textContent = questTitle(quest.title);
+    const sub = document.createElement('span');
+    sub.className = 'qb2-item-sub';
+    sub.textContent = this.subText(quest);
+
+    const state = document.createElement('span');
+    state.className = 'qb2-item-state';
+    state.textContent = quest.completed ? '已完成' : quest.id === this.trackedId ? '追踪中' : '未追踪';
+    state.dataset.state = quest.completed ? 'done' : quest.id === this.trackedId ? 'tracked' : 'open';
+
+    const foot = document.createElement('span');
+    foot.className = 'qb2-item-foot';
+    foot.append(sub, state);
+    main.append(title, foot);
+
+    button.append(thumb, main);
+    return button;
+  }
+
+  private select(quest: QuestInfo): void {
+    this.selected = quest;
+    this.setArt(quest);
+    this.titleEl.textContent = questTitle(quest.title);
+    const distance = this.distance(quest);
+    this.metaEl.textContent = `${CATEGORY_LABEL[quest.category]}${distance === null ? '' : ` · 目标距离 ${distance}m`}`;
+    this.descEl.textContent = pretty(quest.description);
+    const current = Math.min(quest.current, quest.target);
+    this.countEl.textContent = `${current} / ${quest.target}`;
+    const fill = this.bar.firstElementChild as HTMLElement | null;
+    if (fill) fill.style.width = `${quest.target ? Math.min(100, (quest.current / quest.target) * 100) : 0}%`;
+    this.bar.setAttribute('aria-valuemax', String(quest.target));
+    this.bar.setAttribute('aria-valuenow', String(current));
+    this.renderRewards(quest.rewardText);
+    const tracked = quest.id === this.trackedId && !quest.completed;
+    this.trackLabel.textContent = quest.completed ? '已完成' : tracked ? '继续任务' : '追踪任务';
+    this.trackBtn.disabled = quest.completed;
+    this.updateActive();
+  }
+
+  private clearDetail(): void {
     this.selected = undefined;
-    this.detail.classList.toggle('hidden', !initial);
-    if (initial) this.select(initial);
-    else {
-      this.slides = [];
-      this.updatePlayback();
-    }
+    this.titleEl.textContent = '暂无任务';
+    this.metaEl.textContent = '';
+    this.descEl.textContent = '';
+    this.countEl.textContent = '';
+    const fill = this.bar.firstElementChild as HTMLElement | null;
+    if (fill) fill.style.width = '0%';
+    this.rewardsEl.replaceChildren();
+    this.trackLabel.textContent = '追踪任务';
+    this.trackBtn.disabled = true;
+    this.updateActive();
   }
 
-  private setListOpen(open: boolean, focus = true): void {
-    this.browser.classList.toggle('hidden', !open);
-    this.element('qb-list-shade').classList.toggle('hidden', !open);
-    this.listToggle.setAttribute('aria-expanded', String(open));
-    this.detail.inert = open;
-    if (focus) {
-      const selected = open ? this.list.querySelector<HTMLButtonElement>('[aria-current="true"]') : null;
-      if (selected) selected.focus();
-      else this.listToggle.focus({ preventScroll: true });
-    }
-    this.updatePlayback();
-  }
-
-  private select(q: QuestInfo): void {
-    this.selected = q;
-    this.selectionByCategory[q.category] = q.id;
-    const title = q.title.replace(/^【[^】]+】/, '');
-    this.element('qb-detail-title').textContent = title;
-    this.element('qb-description').textContent = q.description;
-    const progress = Math.min(q.current, q.target);
-    this.element('qb-progress').textContent = `${progress} / ${q.target}`;
-    const meter = this.element('qb-progressbar');
-    meter.setAttribute('aria-valuemax', String(q.target));
-    meter.setAttribute('aria-valuenow', String(progress));
-    meter.style.setProperty('--qb-progress', `${q.target ? progress / q.target * 100 : 0}%`);
-    this.renderRewards(q.rewardText);
-    this.slides = questArtwork(q.id, title, q.category);
-    this.slide = 0;
-    this.renderSlide();
-    this.updateStatus();
-    this.detail.querySelector('.qb-detail-scroll')!.scrollTop = 0;
+  private setArt(quest: QuestInfo): void {
+    this.art.onerror = () => {
+      this.art.onerror = null;
+      this.art.src = './ui/title_key_art.jpg';
+    };
+    this.art.src = `./quests/${quest.id}.webp`;
+    this.art.alt = questTitle(quest.title);
   }
 
   private renderRewards(text: string): void {
-    const box = this.element('qb-reward');
-    box.replaceChildren();
-    for (const label of text.split('·').map((reward) => reward.trim()).filter(Boolean)) {
-      const reward = document.createElement('span');
-      reward.className = 'qb-reward';
+    this.rewardsEl.replaceChildren();
+    for (const raw of text.split('·')) {
+      const label = raw.trim();
+      if (!label) continue;
+      const chip = document.createElement('span');
+      chip.className = 'qb2-reward';
       const icon = document.createElement('span');
+      icon.setAttribute('aria-hidden', 'true');
       if (label.includes('飞毯')) {
         icon.className = 'action-art';
         icon.style.setProperty('--art-x', '100%');
         icon.style.setProperty('--art-y', '0%');
       } else {
         icon.className = 'utility-art';
-        icon.dataset.art = label.includes('金币') ? 'coin' : label.includes('魔戒') ? 'ring' : label.includes('灯') ? 'lamp' : 'star';
+        icon.dataset.art = label.includes('金币') ? 'coin'
+          : label.includes('魔戒') ? 'ring'
+            : label.includes('灯') ? 'lamp'
+              : 'star';
       }
-      icon.setAttribute('aria-hidden', 'true');
-      reward.append(icon, label);
-      box.append(reward);
+      chip.append(icon, document.createTextNode(label));
+      this.rewardsEl.append(chip);
     }
   }
 
-  private updateStatus(): void {
-    for (const button of this.list.querySelectorAll<HTMLButtonElement>('.qb-item')) {
-      const q = this.quests.find((item) => item.id === button.dataset.questId)!;
-      button.setAttribute('aria-current', String(q.id === this.selected?.id));
-      const status = q.completed ? 'done' : q.id === this.trackedId ? 'tracked' : 'open';
-      button.dataset.state = status;
-      button.querySelector('.qb-item-status')!.textContent = status === 'done' ? '完成' :
-        status === 'tracked' ? '追踪中' : q.target > 1 ? `${q.current}/${q.target}` : '';
+  private updateActive(): void {
+    for (const list of [this.list, this.mobileList]) {
+      for (const item of list.querySelectorAll<HTMLElement>('[data-quest-id]')) {
+        const active = item.dataset.questId === this.selected?.id;
+        item.classList.toggle('active', active);
+        item.setAttribute('aria-current', String(active));
+      }
     }
-    const q = this.selected;
-    if (!q) return;
-    const tracked = q.id === this.trackedId && !q.completed;
-    const state = this.element('qb-detail-state');
-    state.textContent = q.completed ? '已完成' : tracked ? '追踪中' : q.category === 'main' ? '主线' : '支线';
-    state.dataset.state = q.completed ? 'done' : tracked ? 'tracked' : 'open';
-    this.track.disabled = q.completed;
-    this.element('qb-track-label').textContent = q.completed ? '已完成' : tracked ? '继续任务' : '追踪并返回';
   }
 
-  private moveSlide(step: number): void {
-    if (this.slides.length < 2) return;
-    this.slide = (this.slide + step + this.slides.length) % this.slides.length;
-    this.renderSlide();
+  private subText(quest: QuestInfo): string {
+    const distance = this.distance(quest);
+    return distance === null ? CATEGORY_LABEL[quest.category] : `距离 ${distance}m`;
   }
 
-  private renderSlide(): void {
-    const art = this.slides[this.slide];
-    this.art.src = art.src;
-    this.art.alt = art.alt;
-    const multiple = this.slides.length > 1;
-    this.element('qb-gallery-controls').classList.toggle('hidden', !multiple);
-    this.count.textContent = `${this.slide + 1}/${this.slides.length}`;
-    this.next.setAttribute('aria-label', `下一张插图，当前第 ${this.slide + 1} 张，共 ${this.slides.length} 张`);
-    this.updatePlayback();
+  private distance(quest: QuestInfo): number | null {
+    const { playerX, playerZ } = this.status;
+    if (typeof playerX !== 'number' || typeof playerZ !== 'number') return null;
+    return Math.round(Math.hypot(quest.targetX - playerX, quest.targetZ - playerZ));
   }
 
-  private isPlaying(): boolean {
-    return this.playbackOverride ?? !this.reducedMotion.matches;
+  private syncOrientation(): void {
+    const forced = document.body.classList.contains('force-landscape');
+    const portrait = window.innerHeight > window.innerWidth && !forced;
+    this.root.classList.toggle('qb2-portrait', portrait);
   }
 
-  private updatePlayback(): void {
-    window.clearTimeout(this.slideTimer);
-    this.slideTimer = undefined;
-    const playing = this.isPlaying();
-    this.play.dataset.playing = String(playing);
-    this.play.setAttribute('aria-label', playing ? '暂停插图轮播' : '播放插图轮播');
-    if (playing && this.slides.length > 1 && !document.hidden && this.browser.classList.contains('hidden') &&
-      !this.root.classList.contains('hidden')) {
-      this.slideTimer = window.setTimeout(() => this.moveSlide(1), SLIDE_INTERVAL_MS);
-    }
+  private trapFocus(event: KeyboardEvent): void {
+    if (event.key !== 'Tab') return;
+    const controls = Array.from(this.root.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+      .filter((button) => button.getClientRects().length);
+    const boundary = event.shiftKey ? controls.at(0) : controls.at(-1);
+    if (boundary !== document.activeElement) return;
+    event.preventDefault();
+    (event.shiftKey ? controls.at(-1) : controls.at(0))?.focus();
   }
 }

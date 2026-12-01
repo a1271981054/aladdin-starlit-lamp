@@ -5,7 +5,10 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ProceduralAudio } from './core/audio';
 import { InputController } from './core/input';
+import { ENTRY_MODEL_NAMES } from './core/modelManifest';
+import { preloadGameAssets, type PreloadProgress } from './core/preloader';
 import { hasSaveData } from './core/saveSystem';
+import { ALL_TEXTURE_URLS } from './core/textureManifest';
 import {
   CHAPTER_METAS,
   type CavePostcardOptions,
@@ -21,6 +24,14 @@ import {
 } from './core/types';
 import { WorldMapRenderer, type MinimapState } from './world/Minimap';
 import { createOpenWorld, WORLD_PINS } from './world/OpenWorld';
+import type { WorldPostProcessing } from './world/WorldPostProcessing';
+import { setupIntroSplash } from './intro';
+import { setupTitleBackdrop } from './titleBackdrop';
+
+// 启动片头：尽早开跑，别等 Three.js 初始化
+setupIntroSplash();
+// 标题页动态背景（惰性加载，片头退场后才开始）
+setupTitleBackdrop();
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({
@@ -41,9 +52,18 @@ renderer.shadowMap.autoUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
 
-const pmrem = new THREE.PMREMGenerator(renderer);
-const envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-pmrem.dispose();
+function createWorldEnvironment(): THREE.WebGLRenderTarget {
+  const generator = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  try {
+    return generator.fromScene(room, 0.04);
+  } finally {
+    room.dispose();
+    generator.dispose();
+  }
+}
+
+let worldEnvironment = createWorldEnvironment();
 
 const input = new InputController(canvas);
 const audio = new ProceduralAudio();
@@ -59,6 +79,12 @@ const loadingQuote = document.getElementById('loading-quote')!;
 const loadingBar = document.getElementById('loading-bar')!;
 const loadingLampThumb = document.getElementById('loading-lamp-thumb') as HTMLImageElement;
 const loadingPercent = document.getElementById('loading-percent')!;
+const btnLoadingHome = document.getElementById('btn-loading-home')!;
+const assetLoadingScreen = document.getElementById('asset-loading-screen')!;
+const assetLoadingBar = document.getElementById('asset-loading-bar')!;
+const assetLoadingLampThumb = document.getElementById('asset-loading-lamp-thumb') as HTMLImageElement;
+const assetLoadingPercent = document.getElementById('asset-loading-percent')!;
+const assetLoadingDetail = document.getElementById('asset-loading-detail')!;
 
 const hud = document.getElementById('hud')!;
 const hudQuestCard = document.getElementById('hud-quest-card')!;
@@ -84,6 +110,7 @@ const btnZenExit = document.getElementById('btn-zen-exit')!;
 const btnShare = document.getElementById('btn-share')!;
 const btnSave = document.getElementById('btn-save')!;
 const btnAudio = document.getElementById('btn-audio')!;
+const btnPostEffects = document.getElementById('btn-post-effects') as HTMLButtonElement;
 const audioIcon = document.getElementById('btn-audio-icon')!;
 const btnHome = document.getElementById('btn-home')!;
 const chapterDropdown = document.getElementById('chapter-dropdown')!;
@@ -116,13 +143,12 @@ const hudBossName = document.getElementById('hud-boss-name')!;
 const hudBossHpText = document.getElementById('hud-boss-hp-text')!;
 const hudBossFill = document.getElementById('hud-boss-fill')!;
 const touchActions = document.getElementById('touch-actions')!;
-const staminaWheel = document.getElementById('stamina-wheel')!;
-const staminaArc = document.getElementById('stamina-arc') as unknown as SVGCircleElement;
 const btnCombatMode = document.getElementById('btn-combat-mode')!;
 const combatModeBadge = document.getElementById('combat-mode-badge')!;
+const weaponIcon = document.getElementById('weapon-icon') as HTMLImageElement;
+const hudQuestWrap = document.getElementById('hud-quest-wrap')!;
+const hudQuestToggle = document.getElementById('hud-quest-toggle')!;
 const btnTouchDescend = document.getElementById('btn-touch-descend')!;
-const btnTouchSprint = document.getElementById('btn-touch-sprint')!;
-const tagTouchSprint = document.getElementById('tag-touch-sprint')!;
 const btnTouchCarpet = document.getElementById('btn-touch-carpet')!;
 const tagTouchCarpet = document.getElementById('tag-touch-carpet')!;
 const btnTouchAttack = document.getElementById('btn-touch-attack')!;
@@ -141,7 +167,6 @@ const btnTouchInteract = document.getElementById('btn-touch-interact')!;
 
 const questBoardModal = document.getElementById('quest-board-modal')!;
 const btnCloseQb = document.getElementById('btn-close-qb')!;
-const btnQbSave = document.getElementById('btn-qb-save')!;
 
 const mapModal = document.getElementById('map-modal')!;
 const btnCloseMap = document.getElementById('btn-close-map')!;
@@ -207,6 +232,9 @@ const hudRoyalBadge = document.getElementById('hud-royal-badge')!;
 
 let subtitleTimer: number | null = null;
 let activeWorld: OpenWorldController | null = null;
+let worldRenderState: 'idle' | 'pending' | 'playing' = 'idle';
+let graphicsContextLost = false;
+let worldPostProcessing: WorldPostProcessing | null = null;
 let lastMapState: MinimapState | null = null;
 let loadToken = 0;
 let lastClockPhase: 'day' | 'night' = 'day';
@@ -241,10 +269,28 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 function captureCanvasDataUrl(): string {
-  if (activeWorld) {
-    renderer.render(activeWorld.scene, activeWorld.camera);
-  }
+  if (activeWorld) drawWorld(activeWorld, 0);
   return canvas.toDataURL('image/png');
+}
+
+function drawWorld(world: OpenWorldController, dt: number): void {
+  if (worldPostProcessing) {
+    try {
+      worldPostProcessing.render(world.scene, world.camera, dt);
+      return;
+    } catch (error) {
+      disablePostEffects();
+      console.warn('Could not render enhanced graphics', error);
+    }
+  }
+  renderer.render(world.scene, world.camera);
+}
+
+function disablePostEffects(): void {
+  worldPostProcessing?.dispose();
+  worldPostProcessing = null;
+  btnPostEffects.classList.remove('active');
+  btnPostEffects.setAttribute('aria-pressed', 'false');
 }
 
 const gameState: ChapterContext['state'] = {
@@ -636,19 +682,23 @@ const ui: GameUI = {
     if (touchActions.classList.contains('is-flying') !== inv.flying) {
       touchActions.classList.toggle('is-flying', inv.flying);
       touchActions.setAttribute('aria-label', inv.flying ? '飞毯操作' : '地面操作');
-      tagTouchCarpet.textContent = inv.flying ? '降落' : '飞毯';
       tagTouchJump.textContent = inv.flying ? '上升' : '跳跃';
-      tagTouchSprint.textContent = inv.flying ? '加速' : '疾跑';
-      btnTouchCarpet.setAttribute('aria-label', tagTouchCarpet.textContent);
       btnTouchJump.setAttribute('aria-label', tagTouchJump.textContent);
-      btnTouchSprint.setAttribute('aria-label', tagTouchSprint.textContent);
       btnTouchDescend.classList.toggle('hidden', !inv.flying);
       btnTouchAttack.classList.toggle('hidden', inv.flying);
       btnCombatMode.classList.toggle('hidden', inv.flying);
     }
+    const carpetLabel = inv.carpetLanding ? '降落中' : inv.flying ? '降落' : '飞毯';
+    if (tagTouchCarpet.textContent !== carpetLabel) {
+      tagTouchCarpet.textContent = carpetLabel;
+      btnTouchCarpet.setAttribute('aria-label', carpetLabel);
+      btnTouchCarpet.title = `${carpetLabel}（G）`;
+    }
 
     const modeNames = { scimitar: '弯刀', unarmed: '拳脚', magic: '秘法' };
+    const modeIcons = { scimitar: './ui/btn_sword.png', unarmed: './ui/btn_fist.png', magic: './ui/btn_magic.png' };
     combatModeBadge.textContent = modeNames[inv.combatMode];
+    weaponIcon.src = modeIcons[inv.combatMode];
     touchActions.dataset.combatMode = inv.combatMode;
     for (const { slot, button, label, count } of skillButtons) {
       const skill = COMBAT_SKILLS[inv.combatMode][slot];
@@ -664,13 +714,6 @@ const ui: GameUI = {
       button.title = `${skill.name} · ${skill.cooldown} 秒冷却（${slot === 'quick' ? 'U' : 'I'}）`;
     }
 
-    const sprintActive = input.isSprinting() || inv.sprinting;
-    btnTouchSprint.classList.toggle('active', sprintActive);
-    btnTouchSprint.setAttribute('aria-pressed', String(sprintActive));
-    const full = inv.stamina >= 0.99 && !inv.sprinting;
-    staminaWheel.classList.toggle('full', full);
-    staminaWheel.classList.toggle('low', inv.stamina < 0.28);
-    staminaArc.style.strokeDashoffset = `${((1 - inv.stamina) * 94.25).toFixed(2)}`;
     clockLabel.textContent = inv.timeLabel;
     const phase = inv.clockPhase ?? 'day';
     if (phase !== lastClockPhase) {
@@ -734,6 +777,100 @@ function setProgress(pct: number, stageText = '正在构建阿格拉巴全境'):
   loadingBar.style.width = `${v}%`;
   loadingLampThumb.style.left = `${v}%`;
   loadingPercent.textContent = `${stageText} · ${v}%`;
+}
+
+interface PreloadWindow extends Window {
+  __skipPreload?: boolean;
+}
+
+/** Hard ceiling for the asset stage: on a very slow link we fail open. */
+const PRELOAD_WATCHDOG_MS = 60000;
+
+let assetPreloadPromise: Promise<boolean> | null = null;
+
+function isAssetPreloadSkipped(): boolean {
+  return Boolean((window as PreloadWindow).__skipPreload);
+}
+
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+}
+
+function updateAssetLoadingProgress(progress: PreloadProgress): void {
+  const v = Math.max(0, Math.min(100, Math.round(progress.percent)));
+  assetLoadingBar.style.width = `${v}%`;
+  assetLoadingLampThumb.style.left = `${v}%`;
+  assetLoadingPercent.textContent = `${progress.label} · ${v}%`;
+  const bytes =
+    progress.total > 0
+      ? `${formatMegabytes(progress.loaded)} / ${formatMegabytes(progress.total)}`
+      : formatMegabytes(progress.loaded);
+  assetLoadingDetail.textContent = bytes;
+}
+
+/**
+ * Prepare the opening scene and common textures before entering the world.
+ * Region models stream through the regular model loader. Runs once per
+ * page load; `window.__skipPreload = true` bypasses it for automated tests that
+ * construct the world directly. Always resolves (fail-open): a broken preload
+ * hands control back to the existing lazy-loading path instead of blocking.
+ */
+function preloadAssetsOnce(): Promise<boolean> {
+  if (isAssetPreloadSkipped()) return Promise.resolve(false);
+  if (assetPreloadPromise) return assetPreloadPromise;
+
+  assetLoadingScreen.classList.remove('hidden');
+  assetLoadingBar.style.width = '0%';
+  assetLoadingLampThumb.style.left = '0%';
+  assetLoadingPercent.textContent = '正在预载千夜资源 · 0%';
+  assetLoadingDetail.textContent = `模型 0/${ENTRY_MODEL_NAMES.length} · 贴图 0/${ALL_TEXTURE_URLS.length}`;
+
+  const abort = new AbortController();
+  const watchdog = window.setTimeout(() => {
+    abort.abort(new Error(`资源预载超过 ${PRELOAD_WATCHDOG_MS / 1000}s，回退到按需加载`));
+  }, PRELOAD_WATCHDOG_MS);
+
+  assetPreloadPromise = preloadGameAssets({
+    models: ENTRY_MODEL_NAMES,
+    images: ALL_TEXTURE_URLS,
+    signal: abort.signal,
+    onProgress: updateAssetLoadingProgress
+  })
+    .then((result) => {
+      const imageFailures = result.failures.filter((failure) => failure.kind === 'image').length;
+      assetLoadingBar.style.width = '100%';
+      assetLoadingLampThumb.style.left = '100%';
+      assetLoadingPercent.textContent = '资源就绪 · 100%';
+      assetLoadingDetail.textContent = `${result.models.size} 个模型 · ${ALL_TEXTURE_URLS.length - imageFailures} 张贴图 · ${formatMegabytes(result.bytesDownloaded)} · ${(result.durationMs / 1000).toFixed(1)}s`;
+      console.info('[preload] 资源预载完成', {
+        models: result.models.size,
+        bytes: result.bytesDownloaded,
+        durationMs: Math.round(result.durationMs),
+        failures: result.failures.length
+      });
+      if (result.failures.length > 0) {
+        console.warn(
+          `[preload] ${result.failures.length} 个资源预载失败，游戏照常启动（按需加载兜底）`,
+          result.failures
+        );
+      }
+      return true;
+    })
+    .catch((error: unknown) => {
+      // Fail-open: even a catastrophic preload error must not block the game.
+      console.warn('[preload] 资源预载异常，回退到按需加载', error);
+      assetLoadingBar.style.width = '100%';
+      assetLoadingLampThumb.style.left = '100%';
+      assetLoadingPercent.textContent = '资源预载未完成 · 直接进入场景';
+      return false;
+    })
+    .finally(() => {
+      window.clearTimeout(watchdog);
+      // Keep the completed rail readable for a beat, then reveal world build.
+      window.setTimeout(() => assetLoadingScreen.classList.add('hidden'), 280);
+    });
+
+  return assetPreloadPromise;
 }
 
 function setMapHoverPin(pinId: string | null): void {
@@ -826,6 +963,24 @@ function syncDropdownSelection(id: ChapterId): void {
   }
 }
 
+
+function showGraphicsRecovery(): void {
+  hud.classList.add('hidden');
+  loadingScreen.classList.remove('hidden');
+  setProgress(98, '正在恢复图形连接');
+  btnLoadingHome.classList.remove('hidden');
+}
+
+function showWorldLoadError(error: unknown): void {
+  console.error('Failed to run OpenWorld:', error);
+  worldRenderState = 'idle';
+  hud.classList.add('hidden');
+  loadingScreen.classList.remove('hidden');
+  loadingPercent.textContent = '场景加载失败，请返回标题页重试';
+  btnLoadingHome.classList.remove('hidden');
+  syncPortraitPrompt();
+}
+
 async function enterOpenWorld(
   id: ChapterId,
   fromSaved = false,
@@ -834,9 +989,19 @@ async function enterOpenWorld(
   const token = ++loadToken;
   const meta = CHAPTER_METAS[id];
 
+  worldRenderState = 'idle';
   audio.unlock();
   titleScreen.classList.add('hidden');
   hud.classList.add('hidden');
+  portraitLandscapeModal.classList.add('hidden');
+  btnLoadingHome.classList.add('hidden');
+
+  // --- Phase 1: preload entry models and shared textures (skippable for tests) ---
+  // Runs before any world geometry exists, so the asset cost lands on the asset
+  // overlay below instead of streaming in mid-play. Fail-open, never throws.
+  await preloadAssetsOnce();
+  if (token !== loadToken) return;
+
   loadingScreen.classList.remove('hidden');
   loadingBg.style.backgroundImage = `url('${meta.backdrop}')`;
   loadingTag.textContent = mode === 'saved' ? '读取存档 · 阿格拉巴' : meta.tag;
@@ -866,48 +1031,66 @@ async function enterOpenWorld(
   gameState.useSavedGame = hydrateExistingSave;
   gameState.entryMode = mode;
 
-  if (!activeWorld) {
-    try {
+  try {
+    if (!activeWorld) {
       const world = await createOpenWorld(ctx, (pct, label) => {
         if (token === loadToken) {
-          setProgress(pct, label ?? '正在构建阿格拉巴全境');
+          setProgress(10 + pct * 0.85, label);
         }
       });
       if (token !== loadToken) {
         world.dispose();
         return;
       }
-      world.scene.environment = envTexture;
+      world.scene.environment = worldEnvironment.texture;
       world.scene.environmentIntensity = 0.28;
       activeWorld = world;
-    } catch (err) {
-      console.error('Failed to initialize OpenWorld:', err);
-      setProgress(100, '加载恢复中，请重试');
-      return;
     }
+    setProgress(95, '正在定位角色与视野');
+    if (mode === 'cave_trial') {
+      activeWorld.enterCaveTrial();
+      syncDropdownSelection('ch2');
+    } else if (mode !== 'saved') {
+      activeWorld.jumpToChapterBeat(id);
+      syncDropdownSelection(id);
+    }
+    resizeViewport();
+
+    setProgress(98, '正在绘制首帧画面');
+    // Give the loading label a paint before the render driver submits the first frame.
+    requestAnimationFrame(() => {
+      if (token !== loadToken) return;
+      worldRenderState = 'pending';
+      if (graphicsContextLost) showGraphicsRecovery();
+    });
+  } catch (error) {
+    if (token === loadToken) showWorldLoadError(error);
   }
-
-  if (mode === 'cave_trial') {
-    activeWorld.enterCaveTrial();
-    syncDropdownSelection('ch2');
-  } else if (mode !== 'saved') {
-    activeWorld.jumpToChapterBeat(id);
-    syncDropdownSelection(id);
-  }
-  resizeViewport();
-
-  setProgress(100, '欢迎来到阿格拉巴');
-  await new Promise((r) => setTimeout(r, 90));
-  if (token !== loadToken) return;
-
-  loadingScreen.classList.add('hidden');
-  hud.classList.remove('hidden');
-  syncPortraitPrompt();
 }
 
 // --- Bind Title & HUD Events ---
 populateFastTravelList();
 refreshContinueButton();
+
+btnPostEffects.disabled = !renderer.extensions.has('EXT_color_buffer_float');
+btnPostEffects.addEventListener('click', async () => {
+  if (worldPostProcessing) {
+    disablePostEffects();
+    return;
+  }
+  btnPostEffects.disabled = true;
+  try {
+    const { WorldPostProcessing } = await import('./world/WorldPostProcessing');
+    if (graphicsContextLost) return;
+    worldPostProcessing = new WorldPostProcessing(renderer);
+    btnPostEffects.classList.add('active');
+    btnPostEffects.setAttribute('aria-pressed', 'true');
+  } catch (error) {
+    console.warn('Could not start enhanced graphics', error);
+  } finally {
+    btnPostEffects.disabled = !renderer.extensions.has('EXT_color_buffer_float');
+  }
+});
 
 btnContinueSave.addEventListener('click', () => {
   void enterOpenWorld('ch1', true, 'saved');
@@ -971,7 +1154,13 @@ const questBoard = new QuestBoard(questBoardModal, (id) => {
 function openQuestBoard(): void {
   if (!activeWorld) return;
   const { quests, trackedId } = activeWorld.getQuests();
-  questBoard.open(quests, trackedId);
+  const map = lastMapState;
+  questBoard.open(quests, trackedId, {
+    playerX: map?.playerX,
+    playerZ: map?.playerZ,
+    shards: map ? map.shards.filter((shard) => shard.collected).length : undefined,
+    maxShards: map?.shards.length
+  });
   syncModalInputLock();
 }
 function closeQuestBoard(): void {
@@ -979,9 +1168,15 @@ function closeQuestBoard(): void {
   syncModalInputLock();
 }
 hudQuestCard.addEventListener('click', openQuestBoard);
+hudQuestToggle.addEventListener('click', (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  const collapsed = hudQuestWrap.classList.toggle('collapsed');
+  hudQuestToggle.setAttribute('aria-expanded', String(!collapsed));
+  hudQuestToggle.setAttribute('aria-label', collapsed ? '展开当前任务' : '收起当前任务');
+});
 btnQuests.addEventListener('click', openQuestBoard);
 btnCloseQb.addEventListener('click', closeQuestBoard);
-btnQbSave.addEventListener('click', () => activeWorld?.saveNow());
 questBoardModal.addEventListener('click', (event) => {
   if (event.target === questBoardModal && !questBoard.dismissList()) closeQuestBoard();
 });
@@ -1111,7 +1306,7 @@ function syncDisplayModeButtons(): void {
 
 function syncPortraitPrompt(): void {
   const isPortrait = window.innerHeight > window.innerWidth && !document.body.classList.contains('force-landscape');
-  const isLoading = !loadingScreen.classList.contains('hidden');
+  const isLoading = !loadingScreen.classList.contains('hidden') || !assetLoadingScreen.classList.contains('hidden');
   const shouldShow = isPortrait && !portraitPromptDismissed && !isLoading;
   portraitLandscapeModal.classList.toggle('hidden', !shouldShow);
 }
@@ -1336,6 +1531,15 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
+  if (e.code === 'KeyG' && !hud.classList.contains('hidden')) {
+    e.preventDefault();
+    if (!mapModal.classList.contains('hidden') || !questBoardModal.classList.contains('hidden')) {
+      ui.showSubtitle('请先关闭当前面板，再操作飞毯。', 2400);
+    } else {
+      activeWorld?.toggleCarpetFlight();
+    }
+    return;
+  }
   const newUiModalOpen = isAnyNewUiModalOpen();
   // F = fate tree, P = postcard gallery. Fullscreen stays reachable on Shift+F
   // because bare F is now the fate-tree shortcut (was the fullscreen key).
@@ -1358,14 +1562,15 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-btnHome.addEventListener('click', () => {
-  setZenMode(false);
-  activeWorld?.saveNow();
-  refreshContinueButton();
+function returnToTitle(): void {
   ++loadToken;
+  worldRenderState = 'idle';
+  setZenMode(false);
+  refreshContinueButton();
   audio.stopAmbient();
   audio.stopVoice();
   hud.classList.add('hidden');
+  loadingScreen.classList.add('hidden');
   closeWorldMap();
   questBoard.close(false);
   wishModal.classList.add('hidden');
@@ -1376,6 +1581,18 @@ btnHome.addEventListener('click', () => {
   ui.hidePostcardGallery();
   syncModalInputLock();
   titleScreen.classList.remove('hidden');
+  syncPortraitPrompt();
+}
+
+btnHome.addEventListener('click', () => {
+  activeWorld?.saveNow();
+  returnToTitle();
+});
+
+btnLoadingHome.addEventListener('click', () => {
+  activeWorld?.dispose();
+  activeWorld = null;
+  returnToTitle();
 });
 
 // Honor-of-Kings Dynamic Floating Virtual Joystick:
@@ -1405,7 +1622,6 @@ function syncModalInputLock(): void {
     touchJoystick.classList.remove('is-active');
     touchJoystick.style.transform = 'translate(0px, 0px)';
     joyKnob.style.transform = 'translate(0px, 0px)';
-    btnTouchSprint.classList.remove('active');
   }
 }
 
@@ -1514,6 +1730,11 @@ for (const { button, slot } of skillButtons) {
   });
 }
 
+btnTouchCarpet.addEventListener('click', (event) => {
+  event.stopPropagation();
+  if (!hud.classList.contains('hidden')) activeWorld?.toggleCarpetFlight();
+});
+
 btnTouchDescend.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
@@ -1539,21 +1760,6 @@ btnTouchDescend.addEventListener('lostpointercapture', releaseDescend);
 window.addEventListener('pointerup', releaseDescend);
 window.addEventListener('pointercancel', releaseDescend);
 
-btnTouchSprint.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  if (input.isWorldInputLocked()) return;
-  const active = input.toggleTouchSprint();
-  btnTouchSprint.classList.toggle('active', active);
-});
-
-btnTouchCarpet.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  if (input.isWorldInputLocked()) return;
-  activeWorld?.toggleCarpetFlight();
-});
-
 btnTouchJump.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
@@ -1563,17 +1769,19 @@ btnTouchJump.addEventListener('pointerdown', (e) => {
     try {
       btnTouchJump.setPointerCapture(e.pointerId);
     } catch {
-      // Ignore synthetic capture failures
+      // Ignore synthetic capture failures.
     }
   }
   input.queueJump();
   input.ascendHeld = true;
 });
-const releaseJump = (e: PointerEvent) => {
-  if (jumpPointerId === null || e.pointerId !== jumpPointerId) return;
+
+function releaseJump(e: PointerEvent): void {
+  if (e.pointerId !== jumpPointerId) return;
   jumpPointerId = null;
   input.ascendHeld = false;
-};
+}
+
 btnTouchJump.addEventListener('pointerup', releaseJump);
 btnTouchJump.addEventListener('pointercancel', releaseJump);
 btnTouchJump.addEventListener('lostpointercapture', releaseJump);
@@ -1606,30 +1814,49 @@ interactPrompt.addEventListener('click', (e) => {
 window.addEventListener('resize', resizeViewport);
 window.addEventListener('orientationchange', resizeViewport);
 window.visualViewport?.addEventListener('resize', resizeViewport);
-window.matchMedia?.('(orientation: portrait)').addEventListener?.('change', resizeViewport);
+window.matchMedia('(orientation: portrait)').addEventListener('change', resizeViewport);
 document.addEventListener('fullscreenchange', resizeViewport);
 document.addEventListener('webkitfullscreenchange', resizeViewport);
 resizeViewport();
 
-const clock = new THREE.Clock();
+canvas.addEventListener('webglcontextlost', (event) => {
+  event.preventDefault();
+  graphicsContextLost = true;
+  if (worldRenderState === 'idle') return;
+  worldRenderState = 'pending';
+  showGraphicsRecovery();
+});
+
+canvas.addEventListener('webglcontextrestored', () => {
+  graphicsContextLost = false;
+  try {
+    disablePostEffects();
+    btnPostEffects.disabled = !renderer.extensions.has('EXT_color_buffer_float');
+    worldEnvironment.dispose();
+    worldEnvironment = createWorldEnvironment();
+    if (activeWorld) activeWorld.scene.environment = worldEnvironment.texture;
+    resizeViewport();
+    if (worldRenderState === 'pending') setProgress(98, '正在重新绘制场景');
+  } catch (error) {
+    showWorldLoadError(error);
+  }
+});
+
 let totalElapsed = 0;
-let lastRafNow = 0;
+let lastRafAt = 0;
+let lastWorldFrameAt: number | null = null;
 let rafAvgMs = 16.67;
 let rafTick = 0;
-let isHighRefresh = false;
 let renderFrameCount = 0;
 let perfAccumMs = 0;
 let perfFrames = 0;
-let pendingDpr: number | null = null;
-let pausedLastFrame = false;
 
-(window as unknown as { __aladdinPerf?: () => unknown }).__aladdinPerf = () => {
+(window as Window & { __aladdinPerf?: () => unknown }).__aladdinPerf = () => {
   let activePointLights = 0;
-  if (activeWorld) {
-    activeWorld.scene.traverse((obj) => {
-      if ((obj as THREE.PointLight).isPointLight && obj.visible) {
-        activePointLights += 1;
-      }
+  const world = activeWorld;
+  if (world) {
+    world.scene.traverseVisible((object) => {
+      if ((object as THREE.PointLight).isPointLight && object.layers.test(world.camera.layers)) activePointLights += 1;
     });
   }
   return {
@@ -1637,76 +1864,73 @@ let pausedLastFrame = false;
     triangles: renderer.info.render.triangles,
     geometries: renderer.info.memory.geometries,
     textures: renderer.info.memory.textures,
+    programs: renderer.info.programs?.length ?? 0,
     pixelRatio: currentDpr,
     renderFrames: renderFrameCount,
     activePointLights,
+    postProcessing: worldPostProcessing !== null,
     shadowAutoUpdate: renderer.shadowMap.autoUpdate,
-    highRefreshThrottle: isHighRefresh
+    highRefreshThrottle: rafAvgMs < 11.5
   };
 };
 
-function isRenderPaused(): boolean {
-  if (document.hidden) return true;
-  if (!titleScreen.classList.contains('hidden')) return true;
-  if (!mapModal.classList.contains('hidden')) return true;
-  if (!questBoardModal.classList.contains('hidden')) return true;
-  return false;
-}
-
-function animate(now = 0): void {
+function animate(now: number): void {
   requestAnimationFrame(animate);
   rafTick += 1;
-
-  if (lastRafNow > 0 && now > lastRafNow) {
-    const rawDelta = now - lastRafNow;
-    if (rawDelta < 50) {
-      rafAvgMs = rafAvgMs * 0.9 + rawDelta * 0.1;
-      isHighRefresh = rafAvgMs < 11.5;
-    }
+  const rafDelta = now - lastRafAt;
+  if (lastRafAt > 0 && rafDelta > 0 && rafDelta < 50) {
+    rafAvgMs = rafAvgMs * 0.9 + rafDelta * 0.1;
   }
-  lastRafNow = now;
+  lastRafAt = now;
 
-  if (isRenderPaused()) {
-    pausedLastFrame = true;
+  const world = activeWorld;
+  if (!world || worldRenderState === 'idle' || graphicsContextLost || document.hidden ||
+    !mapModal.classList.contains('hidden') || !questBoardModal.classList.contains('hidden')) {
+    lastWorldFrameAt = null;
     return;
   }
-  if (pausedLastFrame) {
-    pausedLastFrame = false;
-    clock.getDelta();
-  }
-  // On >=90Hz/120Hz displays, strictly skip odd ticks for steady 60Hz pacing without jitter; never skip on 60Hz
-  if (isHighRefresh && rafTick % 2 === 1) {
-    return;
-  }
+  const firstFrame = worldRenderState === 'pending';
+  if (!firstFrame && rafAvgMs < 11.5 && rafTick % 2 === 1) return;
 
-  if (pendingDpr !== null) {
-    currentDpr = pendingDpr;
-    pendingDpr = null;
-    renderer.setPixelRatio(currentDpr);
-    resizeViewport();
-  }
-
-  const t0 = performance.now();
-  const dt = Math.min(0.05, clock.getDelta());
+  const start = performance.now();
+  const dt = lastWorldFrameAt === null ? 1 / 60 : Math.min(0.05, (now - lastWorldFrameAt) / 1000);
+  lastWorldFrameAt = now;
   totalElapsed += dt;
+  const previousFrame = renderer.info.render.frame;
+  try {
+    world.update(dt, totalElapsed);
+    drawWorld(world, dt);
+  } catch (error) {
+    showWorldLoadError(error);
+    return;
+  }
+  if (firstFrame && (renderer.info.render.frame === previousFrame || renderer.getContext().isContextLost())) return;
+  renderFrameCount += 1;
 
-  if (activeWorld) {
-    activeWorld.update(dt, totalElapsed);
-    renderer.render(activeWorld.scene, activeWorld.camera);
-    renderFrameCount += 1;
+  if (firstFrame) {
+    worldRenderState = 'playing';
+    setProgress(100, '欢迎来到阿格拉巴');
+    btnLoadingHome.classList.add('hidden');
+    const token = loadToken;
+    window.setTimeout(() => {
+      if (token !== loadToken || worldRenderState !== 'playing') return;
+      loadingScreen.classList.add('hidden');
+      hud.classList.remove('hidden');
+      syncPortraitPrompt();
+    }, 280);
+  }
 
-    const frameCost = performance.now() - t0;
-    perfAccumMs += frameCost;
-    perfFrames += 1;
-    if (perfFrames >= 90) {
-      const avg = perfAccumMs / perfFrames;
-      if (avg > 30 && currentDpr > 0.9) {
-        pendingDpr = Math.max(0.9, Number((currentDpr - 0.15).toFixed(2)));
-      }
-      perfAccumMs = 0;
-      perfFrames = 0;
+  perfAccumMs += performance.now() - start;
+  perfFrames += 1;
+  if (perfFrames >= 90) {
+    if (perfAccumMs / perfFrames > 30 && currentDpr > 0.9) {
+      currentDpr = Math.max(0.9, Number((currentDpr - 0.15).toFixed(2)));
+      renderer.setPixelRatio(currentDpr);
+      resizeViewport();
     }
+    perfAccumMs = 0;
+    perfFrames = 0;
   }
 }
 
-animate();
+requestAnimationFrame(animate);

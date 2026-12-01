@@ -10,7 +10,8 @@ import {
   createMagicRingMesh,
   createOilLampMesh
 } from '../core/builders';
-import { getMissingAssets, loadEnvModel, loadModelOrFallback, loadTerrainTile } from '../core/modelLoader';
+import { getMissingAssets, loadEnvModel, loadModelOrFallback } from '../core/modelLoader';
+import { installDistanceLod } from '../core/distanceLod';
 import {
   createCharacterBody,
   resolveHorizontalCollisions,
@@ -19,15 +20,16 @@ import {
   type ColliderBox,
   type PhysicsWorld
 } from '../core/physics';
+import { pbr } from '../core/pbrMaterials';
+import { createWaterPhysics, type WaterSample, type WaterZone } from './WaterPhysics';
+import { createFootprintSystem } from './Footprints';
 import { STORY_STAGE, clearSaveData, loadSaveData, writeSaveData } from '../core/saveSystem';
 import {
   createCarvedStonePBR,
   createCarvedWoodPBR,
   createCaveStonePBR,
-  createCobblestonePBR,
   createGoldTreasurePBR,
-  createMarbleTilePBR,
-  createSandstoneWallPBR
+  createMarbleTilePBR
 } from '../core/textures';
 import type {
   ChapterId,
@@ -43,14 +45,21 @@ import { createContactShadow, disposeSceneResources } from '../chapters/common';
 import { CombatSystem, type EnemyArchetype } from './CombatSystem';
 import { SkyAndAtmosphere, type TimeMood } from './SkyAndAtmosphere';
 import { GroundHeightField } from './GroundHeightField';
-import { buildExpansionRegion, type ExpansionRegionId, type RegionDeps } from './Regions';
+import { LocalPointLights } from './LocalPointLights';
+import { AutoColliderBinder } from './AutoCollision';
+import { EXPANSION_REGIONS, buildExpansionRegion, buildPremiumDecor, setArtColliderBinder, type ExpansionRegionId, type RegionDeps } from './Regions';
+import { buildWalkableBuildings } from './WalkableBuildings';
+import {
+  BAZAAR_PLAZA, CARAVAN_GATE, GROVES, HARBOR_SEA, MARKET_HOUSES, MARKET_STALLS, OASIS_POOL,
+  PALACE_COURT, PALACE_PAVILIONS, PATH_LAMPS, TERRACE_COURT, WAYSIDE_ROCKS
+} from './WorldLayout';
 import {
   CANYON_ANCHOR,
   HARBOR_ANCHOR,
   ROYAL_DATE_RINGS,
   RUINS_ANCHOR,
   SKY_ISLES,
-  TERRAIN_TILES,
+  TERRAIN_SCENERY,
   WORLD_BOUND,
   WORLD_PINS,
   analyticGroundY,
@@ -61,10 +70,14 @@ export { WORLD_PINS };
 export { WORLD_BOUND };
 
 /**
- * The active baked height field for the running world (set during createOpenWorld).
- * Module-level so combat/NPC helpers can sample the same art-driven surface.
+ * Shared support heights for player, NPC and combat placement in the active world.
  */
 let activeHeightField: GroundHeightField | null = null;
+
+/** Ambient NPC gesture cycle — module-level so the frame loop allocates nothing. */
+const NPC_LIVING_CYCLE: AnimState[] = ['idle', 'look_around', 'talk', 'wave', 'stretch', 'salute'];
+const expansionRegionIds = Object.keys(EXPANSION_REGIONS) as ExpansionRegionId[];
+const PALACE_BENCH = { x: -5.7, y: 2.8, z: -71.9 };
 
 interface InteractTarget {
   id: string;
@@ -103,9 +116,7 @@ interface WanderingCitizen {
 }
 
 /**
- * Runtime ground height. Once sculpted terrain GLBs stream in, the baked
- * height field answers from real mesh surfaces (bilinear); before that it
- * gracefully falls back to the analytic dune/ramp profile.
+ * Height of the continuous terrain and authored walkable platforms.
  */
 export function getWorldGroundY(x: number, z: number): number {
   return activeHeightField ? activeHeightField.getY(x, z) : analyticGroundY(x, z);
@@ -152,8 +163,8 @@ function createFallbackPalm(): THREE.Group {
 
 function createFallbackHouse(): THREE.Group {
   const g = new THREE.Group();
-  const pbr = createSandstoneWallPBR(2, 2);
-  const wallMat = new THREE.MeshStandardMaterial({ map: pbr.map, bumpMap: pbr.bumpMap, bumpScale: 0.05, roughness: 0.86 });
+  // Poly Haven CC0 brown brick (brown_brick_02) instead of a 256px canvas pattern.
+  const wallMat = pbr({ id: 'brick', repeat: 2, normalStrength: 0.9, roughness: 0.88 }, 0xb08050);
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x6f4324, roughness: 0.75 });
   const body = new THREE.Mesh(new THREE.BoxGeometry(6.8, 6.6, 5.8), wallMat);
   body.position.y = 3.3;
@@ -163,15 +174,6 @@ function createFallbackHouse(): THREE.Group {
   balcony.position.set(0, 4.4, 3.2);
   balcony.castShadow = true;
   g.add(body, balcony);
-  return g;
-}
-
-function createFallbackTigerGate(): THREE.Group {
-  const g = new THREE.Group();
-  const pbr = createCarvedStonePBR(3, 3);
-  const arch = createHollowHorseshoeArch(8.4, 8.6, 4.2, pbr, 0.58, 0.72);
-  arch.rotation.y = Math.PI / 2;
-  g.add(arch);
   return g;
 }
 
@@ -189,6 +191,9 @@ export async function createOpenWorld(
   await nextFrame();
 
   const scene = new THREE.Scene();
+  let worldDisposed = false;
+  const restoreDistanceLod = installDistanceLod(scene);
+  const pointLights = new LocalPointLights(scene);
   const fog = new THREE.FogExp2(0x3b2d52, 0.0055);
   scene.fog = fog;
 
@@ -219,73 +224,48 @@ export async function createOpenWorld(
 
   // --- 1. ART-DRIVEN TERRAIN + BAKED HEIGHT FIELD (420m x 420m) ---
   const colliders: ColliderBox[] = [];
+  // Generated architecture has no authored collision, so bake AABBs from the art itself.
+  // This is what stops the player walking through GLB buildings.
+  const autoColliderBinder = new AutoColliderBinder(colliders);
+  setArtColliderBinder((holder) => {
+    if (worldDisposed) return;
+    // Defer a frame so the swapped-in mesh has final matrices.
+    autoColliderBinder.bind(holder, undefined, 60);
+  });
   const circles: CircleCollider[] = [];
 
-  // Raycast-baked walkable surface: analytic profile first, sculpted GLB tiles override it.
-  const heightField = new GroundHeightField({
-    minX: -WORLD_BOUND,
-    maxX: WORLD_BOUND,
-    minZ: -WORLD_BOUND,
-    maxZ: WORLD_BOUND,
-    cellSize: 1,
-    analytic: analyticGroundY,
-    maxLayers: 3,
-    sampleTopY: 120
-  });
+  // Use the rendered terrain triangles immediately, including before region art streams.
+  const terrain = createFallbackTerrain();
+  const heightField = new GroundHeightField(terrain.getY);
   activeHeightField = heightField;
-  heightField.registerPlatform(-29, 29, -29, 29, 0);
+  scene.add(terrain.mesh);
 
-  // Low-poly fallback shell (single draw call) replaced visually by terrain_*.glb tiles.
-  const fallbackTerrain = createFallbackTerrain();
-  scene.add(fallbackTerrain);
-
-  let heightBakeTimer: number | null = null;
-  const scheduleHeightBake = (): void => {
-    if (heightBakeTimer !== null) window.clearTimeout(heightBakeTimer);
-    heightBakeTimer = window.setTimeout(() => {
-      heightBakeTimer = null;
-      void heightField.bakeAsync();
-    }, 700);
-  };
-
-  const terrainArtGroup = new THREE.Group();
-  terrainArtGroup.name = 'terrain_art_tiles';
-  scene.add(terrainArtGroup);
-  void (async () => {
-    let loadedTiles = 0;
-    await Promise.all(
-      TERRAIN_TILES.map(async (tile) => {
-        const { root, usedGlb } = await loadTerrainTile(tile.name, tile.size, tile.size, () => new THREE.Group());
-        if (!usedGlb) return;
-        root.position.set(tile.x, analyticGroundY(tile.x, tile.z) - 0.03, tile.z);
-        root.rotation.y = tile.rotY;
-        terrainArtGroup.add(root);
-        heightField.addGroundRoot(root);
-        loadedTiles += 1;
-      })
-    );
-    if (loadedTiles > 0) {
-      // Sculpted tiles sit on top of the fallback shell: drop it to avoid z-fighting.
-      fallbackTerrain.position.y = -0.4;
-      scheduleHeightBake();
-    }
-  })();
+  let waterAccum = 0;
+  let printAccum = 0;
+  let swimTilt = 0;
+  let playerWaterMode: WaterSample['mode'] = 'dry';
+  let printFlip = 1;
+  for (const item of TERRAIN_SCENERY) {
+    void loadEnvModel(item.name, item.height, () => new THREE.Group(), item.rotY).then((model) => {
+      if (worldDisposed || !model.userData.isCustomGlb) return;
+      model.name = item.name;
+      model.position.set(item.x, getWorldGroundY(item.x, item.z) - item.sink, item.z);
+      scene.add(model);
+      addObjectBoxCollider(model, 0.35);
+    });
+  }
 
   /** Convex story-prop collider in world space. */
-  function pushStoryBoxCollider(x: number, z: number, halfX: number, halfZ: number, maxY: number, minY?: number): void {
-    colliders.push({ minX: x - halfX, maxX: x + halfX, minZ: z - halfZ, maxZ: z + halfZ, maxY, minY });
+  function pushStoryBoxCollider(x: number, z: number, halfX: number, halfZ: number, maxY: number, minY?: number): ColliderBox {
+    const collider = { minX: x - halfX, maxX: x + halfX, minZ: z - halfZ, maxZ: z + halfZ, maxY, minY };
+    colliders.push(collider);
+    return collider;
   }
 
   // --- 2. ARCHITECTURAL PAVED PLAZAS, TERRACES & RAMPS ---
-  const cobblePBR = createCobblestonePBR(11, 11);
-  const cobbleMat = new THREE.MeshStandardMaterial({
-    map: cobblePBR.map,
-    bumpMap: cobblePBR.bumpMap,
-    bumpScale: 0.05,
-    roughnessMap: cobblePBR.roughnessMap,
-    roughness: 0.84
-  });
-  const wallPBR = createSandstoneWallPBR(4, 2);
+  // Poly Haven CC0 cobblestone paving for the bazaar lanes and plaza.
+  const cobbleMat = pbr({ id: 'cobblestone_pave', repeat: 11, normalStrength: 1.0, roughness: 0.86 }, 0xc9c2b4);
+  const wallMat = pbr({ id: 'brick', repeat: 3, normalStrength: 0.85, roughness: 0.88 }, 0xb08050);
   const marblePBR = createMarbleTilePBR(8, 7);
   const marbleMat = new THREE.MeshStandardMaterial({
     map: marblePBR.map,
@@ -316,54 +296,59 @@ export async function createOpenWorld(
     emissiveIntensity: 0.12
   });
 
-  // Central Bazaar Courtyard Disc + Cross Avenues
-  const plazaDisc = new THREE.Mesh(new THREE.CylinderGeometry(28, 28.6, 0.14, 48), cobbleMat);
-  plazaDisc.position.set(0, -0.02, 0);
+  // Central bazaar court. Roads outside the court are drawn on the continuous terrain.
+  const plazaDisc = new THREE.Mesh(new THREE.CylinderGeometry(BAZAAR_PLAZA.radius, BAZAAR_PLAZA.radius, 0.16, 48), cobbleMat);
+  plazaDisc.name = 'bazaar-court-floor';
+  plazaDisc.position.set(0, BAZAAR_PLAZA.y - 0.08, 0);
   plazaDisc.receiveShadow = true;
   scene.add(plazaDisc);
-
-  const nsRoad = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.12, 74), cobbleMat);
-  nsRoad.position.set(0, -0.02, -4);
-  nsRoad.receiveShadow = true;
-  const ewRoad = new THREE.Mesh(new THREE.BoxGeometry(82, 0.12, 10.5), cobbleMat);
-  ewRoad.position.set(14, -0.02, -8);
-  ewRoad.receiveShadow = true;
-  scene.add(nsRoad, ewRoad);
+  heightField.registerDisc(0, 0, BAZAAR_PLAZA.radius, BAZAAR_PLAZA.y, 48);
 
   // Western Old Town Rooftop Terrace + Flush Ramp
-  const terraceBox = new THREE.Mesh(new THREE.BoxGeometry(24, 3.2, 24), carvedMat);
-  terraceBox.position.set(-48, 1.6, -10);
+  const terrace = TERRACE_COURT;
+  const terraceBox = new THREE.Mesh(new THREE.BoxGeometry(terrace.width, terrace.y, terrace.depth), carvedMat);
+  terraceBox.position.set(terrace.x, terrace.y * 0.5, terrace.z);
   terraceBox.castShadow = true;
   terraceBox.receiveShadow = true;
   scene.add(terraceBox);
+  heightField.registerPlatform(terrace.x - terrace.width / 2, terrace.x + terrace.width / 2,
+    terrace.z - terrace.depth / 2, terrace.z + terrace.depth / 2, terrace.y);
   const terraceRamp = new THREE.Mesh(new THREE.BoxGeometry(13.6, 0.45, 16), cobbleMat);
+  terraceRamp.name = 'terrace-ramp-floor';
   terraceRamp.position.set(-29.5, 1.36, -10);
   terraceRamp.rotation.z = -Math.atan2(3.2, 13);
   terraceRamp.receiveShadow = true;
   terraceRamp.castShadow = true;
   scene.add(terraceRamp);
+  terraceRamp.updateMatrixWorld();
+  const rampHigh = terraceRamp.localToWorld(new THREE.Vector3(-6.8, 0.225, 0));
+  const rampLow = terraceRamp.localToWorld(new THREE.Vector3(6.8, 0.225, 0));
+  heightField.registerPlatform(rampHigh.x, rampLow.x, -18, -2,
+    (x) => THREE.MathUtils.lerp(rampHigh.y, rampLow.y, (x - rampHigh.x) / (rampLow.x - rampHigh.x)));
 
   // Northern Marble Palace Platform + Grand 14-Step Staircase & Gold Balustrades
-  const palaceBase = new THREE.Mesh(new THREE.BoxGeometry(46, 2.8, 37), marbleMat);
-  palaceBase.position.set(0, 1.4, -67.5);
+  const palace = PALACE_COURT;
+  const palaceBase = new THREE.Mesh(new THREE.BoxGeometry(palace.width, palace.y, palace.depth), marbleMat);
+  palaceBase.position.set(palace.x, palace.y * 0.5, palace.z);
   palaceBase.receiveShadow = true;
   palaceBase.castShadow = true;
+  palaceBase.name = 'palace-court-floor';
   scene.add(palaceBase);
-  const palaceRamp = new THREE.Mesh(new THREE.BoxGeometry(18, 0.4, 13.4), marbleMat);
-  palaceRamp.position.set(0, 1.17, -42.5);
-  palaceRamp.rotation.x = Math.atan2(2.8, 13);
-  palaceRamp.receiveShadow = true;
-  palaceRamp.castShadow = true;
-  scene.add(palaceRamp);
+  heightField.registerPlatform(palace.x - palace.width / 2, palace.x + palace.width / 2,
+    palace.z - palace.depth / 2, palace.z + palace.depth / 2, palace.y);
+  const stepDepth = 13 / 14;
+  const riser = pbr({ id: 'sandstone', repeat: 2, normalStrength: 0.58, roughness: 0.86 }, 0xbda17f);
+  const stepMaterials = [riser, riser, marbleMat, riser, riser, riser];
   for (let s = 0; s < 14; s++) {
-    const tStep = (s + 0.5) / 14;
-    const stepTop = tStep * 2.8;
-    const stepZ = -36 - (s + 0.5) * (13 / 14);
-    const stepMesh = new THREE.Mesh(new THREE.BoxGeometry(18, stepTop, 1.02), marbleMat);
+    const stepTop = (s + 1) * 0.2;
+    const stepZ = -36 - (s + 0.5) * stepDepth;
+    const stepMesh = new THREE.Mesh(new THREE.BoxGeometry(18, stepTop, stepDepth), stepMaterials);
     stepMesh.position.set(0, stepTop * 0.5, stepZ);
+    stepMesh.name = `palace-step-${s + 1}`;
     stepMesh.receiveShadow = true;
     stepMesh.castShadow = true;
     scene.add(stepMesh);
+    heightField.registerPlatform(-9, 9, stepZ - stepDepth / 2, stepZ + stepDepth / 2, stepTop);
   }
   for (const bx of [-9.2, 9.2]) {
     const rail = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.75, 13.6), marbleMat);
@@ -372,17 +357,47 @@ export async function createOpenWorld(
     rail.castShadow = true;
     scene.add(rail);
   }
+  buildWalkableBuildings(scene, heightField, colliders, carvedMat, marbleMat);
 
   // Eastern Oasis Animated Realistic Water Basin + Coastal Sandstone Rocks & Reeds
-  const oasisWater = skyAtmo.createOasisWaterSystem(10.6);
-  oasisWater.position.set(42, -0.04, 18);
+  // ---- Water physics: depth sampling, wading wakes, swimming ----
+  // Oasis bowl + the harbour sea shelf. Both mirror the bowl shape the water
+  // shader draws, so depth always matches what the player sees.
+  // Bed height for a bowl-shaped basin: equals surfaceY at the rim (depth 0) and
+  // dips `depthMax` metres at the centre, matching the water shader's own basin.
+  const bowlDepth = (cx: number, cz: number, radius: number, depthMax: number, rimY: number) => (
+    x: number,
+    z: number
+  ) =>
+    rimY -
+    depthMax * Math.max(0, 1 - ((x - cx) * (x - cx) + (z - cz) * (z - cz)) / (radius * radius));
+  const waterZones: WaterZone[] = ([['oasis', OASIS_POOL], ['sea', HARBOR_SEA]] as const).map(([id, water]) => ({
+    id,
+    surfaceY: water.surfaceY,
+    bedY: bowlDepth(water.x, water.z, water.radius, water.depth, water.surfaceY - 0.02),
+    contains: (x, z) => (x - water.x) ** 2 + (z - water.z) ** 2 < water.radius ** 2
+  }));
+  const waterPhysics = createWaterPhysics({ zones: waterZones, swimDepth: 1.15 });
+  scene.add(waterPhysics.group);
+
+  // ---- Footprints in sand, scuffs on stone, dust puffs on take-off / landing ----
+  const footprints = createFootprintSystem();
+  scene.add(footprints.group);
+  const groundKindAt = (x: number, z: number): 'sand' | 'stone' => {
+    if (Math.hypot(x, z) < BAZAAR_PLAZA.radius) return 'stone';
+    if (z > 92 && z < 118 && Math.abs(x) < 36) return 'stone'; // harbour quay
+    return 'sand';
+  };
+
+  const oasisWater = skyAtmo.createOasisWaterSystem(OASIS_POOL.radius);
+  oasisWater.position.set(OASIS_POOL.x, OASIS_POOL.surfaceY, OASIS_POOL.z);
   scene.add(oasisWater);
   const shoreRockMat = new THREE.MeshStandardMaterial({ color: 0x9b7e5b, roughness: 0.88 });
   const reedMat = new THREE.MeshStandardMaterial({ color: 0x4c7c3e, roughness: 0.72, side: THREE.DoubleSide });
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2 + 0.35;
-    const rx = 42 + Math.cos(a) * 10.6;
-    const rz = 18 + Math.sin(a) * 10.6;
+    const rx = OASIS_POOL.x + Math.cos(a) * OASIS_POOL.radius;
+    const rz = OASIS_POOL.z + Math.sin(a) * OASIS_POOL.radius;
     const ry = getWorldGroundY(rx, rz);
     const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(0.65 + (i % 3) * 0.2, 0), shoreRockMat);
     boulder.scale.set(1.3, 0.72, 1.1);
@@ -515,9 +530,9 @@ export async function createOpenWorld(
     emissiveIntensity: 0.65
   });
   const mirrorPedMat = new THREE.MeshStandardMaterial({ color: 0x1c2c58, roughness: 0.52, metalness: 0.25 });
-  function createBronzeMirrorMesh(x: number, z: number): THREE.Group {
+  function createBronzeMirrorMesh(x: number, z: number, pedestalMaterial = mirrorPedMat): THREE.Group {
     const g = new THREE.Group();
-    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.95, 1.2, 10), mirrorPedMat);
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.95, 1.2, 10), pedestalMaterial);
     ped.position.y = 0.6;
     const baseHaloMat = new THREE.MeshBasicMaterial({ color: 0x5ce8ff, transparent: true, opacity: 0.78, side: THREE.DoubleSide });
     const baseHalo = new THREE.Mesh(new THREE.RingGeometry(1.05, 1.38, 24), baseHaloMat);
@@ -547,6 +562,7 @@ export async function createOpenWorld(
     g.userData.baseHalo = baseHalo;
     g.userData.lockRing = lockRing;
     g.position.set(x, getWorldGroundY(x, z), z);
+    g.visible = false;
     scene.add(g);
     return g;
   }
@@ -595,7 +611,7 @@ export async function createOpenWorld(
     new THREE.MeshStandardMaterial({ map: muralTex, emissive: 0x3b2a14, emissiveIntensity: 0.45, roughness: 0.5 })
   );
   muralPainting.position.set(85.5, 3.0, -28.0);
-  const muralLight = new THREE.PointLight(0xffcf74, 20, 16);
+  const muralLight = pointLights.create(0xffcf74, 20, 16);
   muralLight.position.set(85.5, 4.4, -25.4);
 
   // Glowing emerald-gold floor runes guiding from Mural -> Side Exit Portal (72, 2.0, -28.5)
@@ -615,7 +631,7 @@ export async function createOpenWorld(
     new THREE.MeshBasicMaterial({ color: 0x8effdf, transparent: true, opacity: 0.32, side: THREE.DoubleSide })
   );
   secretExitCore.position.set(72, 2.0, -28.5);
-  const secretExitLight = new THREE.PointLight(0x4bffc4, 18, 13);
+  const secretExitLight = pointLights.create(0x4bffc4, 18, 13);
   secretExitLight.position.set(72, 2.6, -27.5);
   secretChamberGroup.add(muralFrame, muralPainting, muralLight, secretExitPortal, secretExitCore, secretExitLight);
   secretChamberGroup.visible = false;
@@ -632,6 +648,7 @@ export async function createOpenWorld(
     tier.position.set(83, py, -16);
     tier.receiveShadow = true;
     scene.add(tier);
+    heightField.registerDisc(83, -16, rt, py + h / 2, 24);
   }
 
   const lampPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.12, 1.3, 12), carvedMat);
@@ -654,11 +671,11 @@ export async function createOpenWorld(
   lampHaloRing.position.set(83, 0.81, -16);
   scene.add(lampHaloRing);
 
-  const lampRimLight = new THREE.PointLight(0x8ff8ff, 14, 10);
+  const lampRimLight = pointLights.create(0x8ff8ff, 14, 10);
   lampRimLight.position.set(83, 3.4, -16);
   scene.add(lampRimLight);
 
-  const caveLight = new THREE.PointLight(0xffcb6e, 22, 34);
+  const caveLight = pointLights.create(0xffcb6e, 22, 34);
   caveLight.position.set(83, 9.5, -16);
   scene.add(caveLight);
   const caveGodRay = createGodRayCone(11, 3.2, 0xffd77d);
@@ -676,47 +693,35 @@ export async function createOpenWorld(
       maxX: box.max.x - inset,
       minZ: box.min.z + inset,
       maxZ: box.max.z - inset,
+      minY: box.min.y,
       maxY: box.max.y + padY
     });
   }
 
-  function addArchPierColliders(ax: number, az: number, ry: number, width: number, height: number, openRatio: number): void {
-    const pierOffset = width * (0.5 + openRatio * 0.5) * 0.5;
-    const pierR = Math.max(0.55, width * (0.5 - openRatio * 0.5) * 0.55);
-    const baseY = getWorldGroundY(ax, az);
+  function placeGateway(x: number, z: number, yaw: number, width: number, height: number, depth: number, opening: number): void {
+    const arch = createHollowHorseshoeArch(width, height, depth, wallMat, opening, 0.79);
+    const y = getWorldGroundY(x, z);
+    arch.position.set(x, y, z);
+    arch.rotation.y = yaw;
+    scene.add(arch);
+    const pierOffset = width * (1 + opening) * 0.25;
+    const pierWidth = width * (1 - opening) * 0.5;
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    const halfX = (Math.abs(c) * pierWidth + Math.abs(s) * depth) / 2;
+    const halfZ = (Math.abs(s) * pierWidth + Math.abs(c) * depth) / 2;
     for (const side of [-1, 1]) {
-      circles.push({
-        x: ax + side * pierOffset * Math.cos(ry),
-        z: az - side * pierOffset * Math.sin(ry),
-        radius: pierR,
-        maxY: baseY + height + 0.5
-      });
+      pushStoryBoxCollider(x + side * pierOffset * c, z - side * pierOffset * s, halfX, halfZ, y + height, y - 0.05);
     }
   }
 
-  const palaceArchPositions: Array<[number, number, number]> = [
-    [0, -49, 0],
-    [-14, -56, Math.PI * 0.25],
-    [14, -56, -Math.PI * 0.25]
-  ];
-  for (const [ax, az, ry] of palaceArchPositions) {
-    const arch = createHollowHorseshoeArch(8.2, 8.6, 1.4, wallPBR, 0.56, 0.74);
-    arch.position.set(ax, getWorldGroundY(ax, az), az);
-    arch.rotation.y = ry;
-    scene.add(arch);
-    addArchPierColliders(ax, az, ry, 8.2, 8.6, 0.56);
-  }
-  const bazaarArchPositions: Array<[number, number, number]> = [
-    [-21, -8, Math.PI * 0.5],
-    [25, -8, Math.PI * 0.5]
-  ];
-  for (const [ax, az, ry] of bazaarArchPositions) {
-    const arch = createHollowHorseshoeArch(6.8, 7.2, 1.3, wallPBR, 0.58, 0.72);
-    arch.position.set(ax, getWorldGroundY(ax, az), az);
-    arch.rotation.y = ry;
-    scene.add(arch);
-    addArchPierColliders(ax, az, ry, 6.8, 7.2, 0.58);
-  }
+  placeGateway(0, -49.25, 0, 9.0, 6.7, 1.4, 0.66);
+  placeGateway(-14, -56, Math.PI / 4, 5.6, 4.8, 1.18, 0.66);
+  placeGateway(14, -56, -Math.PI / 4, 5.6, 4.8, 1.18, 0.66);
+  placeGateway(-21, -8, Math.PI / 2, 6.8, 5.45, 1.3, 0.64);
+  placeGateway(25, -8, Math.PI / 2, 6.8, 5.45, 1.3, 0.64);
+  const caravanGate = CARAVAN_GATE;
+  placeGateway(caravanGate.x, caravanGate.z, 0, caravanGate.width, caravanGate.height, caravanGate.depth, 0.68);
 
   // Elevated Marble Palace & Western Rooftop Parapet Boundaries (carpet can fly over maxY)
   colliders.push(
@@ -730,17 +735,15 @@ export async function createOpenWorld(
     { minX: -60.2, maxX: -35.8, minZ: 1.4, maxZ: 2.6, maxY: 5.0 }
   );
 
-  // Oasis Water Pool Boundary (walk along shore; carpet flies above maxY=1.6)
-  circles.push({ x: 42, z: 18, radius: 8.6, maxY: 1.6 });
   // Smooth circular collider around central lamp pedestal ONLY (raised stepped dais remains walkable!)
   circles.push({ x: 83, z: -16, radius: 1.15, maxY: 2.6 });
 
   // Palace Carpet Runner leading to Dawn Balcony
   const palaceRunner = new THREE.Mesh(
-    new THREE.BoxGeometry(3.8, 0.05, 32),
+    new THREE.BoxGeometry(3.8, 0.04, 22.8),
     new THREE.MeshStandardMaterial({ color: 0x8f2447, roughness: 0.72 })
   );
-  palaceRunner.position.set(0, 2.83, -67);
+  palaceRunner.position.set(0, 2.82, -62);
   palaceRunner.receiveShadow = true;
   scene.add(palaceRunner);
 
@@ -788,6 +791,8 @@ export async function createOpenWorld(
     )
   ]);
   carpetTex = loadedCarpetTex;
+  // Water pitch is relative to the player's heading.
+  aladdin.rotation.order = 'YXZ';
   const motionMode = new URLSearchParams(location.search).get('motion');
   const comparisonMode = motionMode === 'preview' || motionMode === 'legacy';
   const heroMotion = motionMode === 'legacy'
@@ -938,34 +943,26 @@ export async function createOpenWorld(
   scene.add(fountainWater);
   circles.push({ x: 0, z: 0, radius: 3.15, maxY: 4.8 });
 
-  // Open Walkable Lion Cave Horseshoe Archway + Overhead Carved Tiger Crest (Zero ground blocking!)
-  const caveEntranceArch = createHollowHorseshoeArch(12.2, 10.6, 3.8, carvedPBR, 0.64, 0.78);
+  // Keep the playable cave opening clear. The carved tiger stands on a flank beside it.
+  const caveEntranceArch = createHollowHorseshoeArch(12.2, 9.6, 3.8, carvedPBR, 0.64, 0.78);
   caveEntranceArch.position.set(62, getWorldGroundY(62, -16), -16);
   caveEntranceArch.rotation.y = Math.PI * 0.5;
   scene.add(caveEntranceArch);
 
-  tigerGateModel.position.set(62.5, 7.6, -16);
+  tigerGateModel.position.set(64.6, getWorldGroundY(64.6, -25.8) - 0.05, -25.8);
   scene.add(tigerGateModel);
   colliders.push({ minX: 60.2, maxX: 63.8, minZ: -22.8, maxZ: -20.0, maxY: 10.8 });
   colliders.push({ minX: 60.2, maxX: 63.8, minZ: -12.0, maxZ: -9.2, maxY: 10.8 });
-  const eyeLight = new THREE.PointLight(0x2cf2b5, 22, 24);
+  const eyeLight = pointLights.create(0x2cf2b5, 22, 24);
   eyeLight.position.set(57, 7.5, -16);
   scene.add(eyeLight);
 
-  // Bazaar Stalls (placed with upfront box colliders; GLB geometry streams cleanly in Batch 1)
-  const stallSpots: Array<{ x: number; z: number; ry: number }> = [
-    { x: -11, z: 9, ry: Math.PI * 0.32 },
-    { x: 11, z: 9, ry: -Math.PI * 0.35 },
-    { x: -12, z: -13, ry: Math.PI * 0.72 },
-    { x: 12, z: -15, ry: -Math.PI * 0.75 }
-  ];
-  const stallHolders = stallSpots.map((st) => {
+  const stallHolders = MARKET_STALLS.map((st) => {
     const g = new THREE.Group();
     const gy = getWorldGroundY(st.x, st.z);
     g.position.set(st.x, gy, st.z);
     scene.add(g);
-    colliders.push({ minX: st.x - 1.9, maxX: st.x + 1.9, minZ: st.z - 1.9, maxZ: st.z + 1.9, maxY: gy + 3.6 });
-    return { holder: g, ry: st.ry };
+    return { holder: g, ...st };
   });
 
   // Treasure Chests beacons immediate, chest GLBs streamed in Batch 2
@@ -997,7 +994,7 @@ export async function createOpenWorld(
 
   // White Marble Palace 3 Identical Lamps (True/Fake reveal challenge in Chapter 4)
   const palaceAltLamps: THREE.Group[] = [];
-  const palaceTrueLampAura = new THREE.PointLight(0x4bf2ff, 0, 12);
+  const palaceTrueLampAura = pointLights.create(0x4bf2ff, 0, 12);
   [-2.2, 0, 2.2].forEach((lx, i) => {
     const m = createOilLampMesh(i === 1);
     m.position.set(lx, 3.45, -67);
@@ -1009,44 +1006,7 @@ export async function createOpenWorld(
   scene.add(palaceTrueLampAura);
 
   // Stage 2 (Staggered non-blocking background streaming in 3 micro-batches with deduped GLBs)
-  let worldDisposed = false;
-  void (async () => {
-    const housePlacements: Array<{ x: number; z: number; h: number; ry: number }> = [
-      { x: -17, z: 16, h: 7.4, ry: Math.PI * 0.25 },
-      { x: 18, z: 17, h: 7.8, ry: -Math.PI * 0.28 },
-      { x: -19, z: -20, h: 7.2, ry: Math.PI * 0.75 },
-      { x: 19, z: -21, h: 8.1, ry: -Math.PI * 0.8 },
-      { x: -57, z: -20, h: 7.5, ry: Math.PI * 0.22 },
-      { x: -57, z: 2, h: 6.9, ry: Math.PI * 0.65 }
-    ];
-    const palmSpots: Array<[number, number, number]> = [
-      [32, 14, 7.2],
-      [38, 28, 6.8],
-      [52, 22, 7.6],
-      [49, 8, 6.4],
-      [-14, 24, 6.9],
-      [13, 25, 7.3],
-      [-20, -48, 7.8],
-      [20, -48, 7.8],
-      [-38, 12, 6.5],
-      [27, -25, 7.1]
-    ];
-    const domeSpots: Array<[number, number, number]> = [
-      [0, -88, 15.5],
-      [-19, -78, 11.5],
-      [19, -78, 11.5]
-    ];
-    const lanternSpots: Array<[number, number, number]> = [
-      [-7, 6, 3.2],
-      [7, 6, 3.2],
-      [-7, -7, 3.2],
-      [7, -7, 3.2],
-      [-42, -5, 6.2],
-      [-54, -5, 6.2],
-      [35, 12, 2.8],
-      [-8, -55, 6.5],
-      [8, -55, 6.5]
-    ];
+  const initialStreaming = (async () => {
     const pauseBatch = () => new Promise<void>((r) => window.setTimeout(r, 150));
 
     try {
@@ -1060,17 +1020,29 @@ export async function createOpenWorld(
         ),
         loadModelOrFallback('genie', 4.3, () => new THREE.Group(), 0).then((m) => {
           swapLoadedModelIntoHolder(genie, m);
-          const aura = new THREE.PointLight(0x4be3ff, 26, 22);
+          const aura = pointLights.create(0x4be3ff, 26, 22);
           aura.position.set(0, 2.2, 0);
           genie.add(aura);
           genieAuraLight = aura;
         }),
-        loadEnvModel('cave_tiger_gate', 6.0, createFallbackTigerGate, -Math.PI / 2).then((m) =>
-          swapLoadedModelIntoHolder(tigerGateModel, m)
-        ),
+        loadEnvModel('cave_tiger_gate', 6.8, () => new THREE.Group(), Math.PI).then((m) => {
+          if (!m.userData.isCustomGlb) return;
+          swapLoadedModelIntoHolder(tigerGateModel, m);
+          addObjectBoxCollider(tigerGateModel, 0.4);
+        }),
+        loadEnvModel('cave_vault_interior', 7.6, () => new THREE.Group(), -Math.PI / 2).then((m) => {
+          if (!m.userData.isCustomGlb || worldDisposed) return;
+          m.position.set(100.5, getWorldGroundY(100.5, -16), -16);
+          m.name = 'cave_rear_altar';
+          scene.add(m);
+          addObjectBoxCollider(m, 0.55);
+        }),
         ...stallHolders.map(async (sh) => {
-          const stall = await loadEnvModel('bazaar_stall', 3.4, () => new THREE.Group(), sh.ry);
+          const stallName = sh.z > 22 || sh.x > 16 ? 'bazaar_stall_carpet' : 'bazaar_stall';
+          const stall = await loadEnvModel(stallName, sh.h, () => new THREE.Group(), sh.ry);
+          if (worldDisposed) return;
           swapLoadedModelIntoHolder(sh.holder, stall);
+          addObjectBoxCollider(sh.holder, 0.35);
         }),
         loadModelOrFallback('npc_merchant', 1.72, () => createAladdinMesh(false)).then((m) => {
           swapLoadedModelIntoHolder(merchantNpc, m);
@@ -1132,33 +1104,59 @@ export async function createOpenWorld(
 
       // Micro-batch 3: Outer Houses, Palms, Palace Domes & Proximity Lanterns
       await Promise.all([
-        ...housePlacements.map(async (hp) => {
+        ...MARKET_HOUSES.map(async (hp) => {
           const m = await loadEnvModel('arabian_house', hp.h, createFallbackHouse, hp.ry);
+          if (worldDisposed) return;
           m.position.set(hp.x, getWorldGroundY(hp.x, hp.z) - 0.08, hp.z);
           scene.add(m);
           addObjectBoxCollider(m, 0.35);
         }),
-        ...palmSpots.map(async ([px, pz, ph], idx) => {
-          const palm = await loadEnvModel('desert_palm', ph, createFallbackPalm, idx * 0.9);
-          palm.position.set(px, getWorldGroundY(px, pz) - 0.06, pz);
+        ...GROVES.map(async ({ x, z, model, height, radius }, idx) => {
+          const palm = await loadEnvModel(model, height, createFallbackPalm, idx * 0.9);
+          if (worldDisposed) return;
+          const y = getWorldGroundY(x, z);
+          palm.position.set(x, y - 0.07, z);
           scene.add(palm);
           skyAtmo.windTargets.push({ obj: palm, amp: 0.024, freq: 1.45, phase: idx * 0.8, axis: 'z' });
-          circles.push({ x: px, z: pz, radius: 0.55, maxY: 7.5 });
+          circles.push({ x, z, radius: 0.48, maxY: y + height });
+          const undergrowth = await loadEnvModel(idx % 2 === 0 ? 'plant_oasis_reeds' : 'plant_oasis_reeds_b', 0.87, () => new THREE.Group(), idx);
+          if (worldDisposed) return;
+          const dx = Math.cos(idx * 2.4) * radius * 0.5;
+          const dz = Math.sin(idx * 2.4) * radius * 0.5;
+          undergrowth.position.set(x + dx, getWorldGroundY(x + dx, z + dz) - 0.04, z + dz);
+          scene.add(undergrowth);
         }),
-        ...domeSpots.map(async ([dx, dz, dh]) => {
-          const dome = await loadEnvModel('palace_dome', dh, () => new THREE.Group(), 0);
-          dome.position.set(dx, 2.75, dz);
+        ...WAYSIDE_ROCKS.map(async ({ x, z, height, yaw }) => {
+          const model = await loadEnvModel('rock_desert_cluster', height, () => new THREE.Group(), yaw);
+          if (worldDisposed || !model.userData.isCustomGlb) return;
+          model.position.set(x, getWorldGroundY(x, z) - 0.17, z);
+          scene.add(model);
+          addObjectBoxCollider(model, 0.22);
+        }),
+        ...PALACE_PAVILIONS.map(async ({ x, z, height }) => {
+          const dome = await loadEnvModel('palace_dome', height, () => new THREE.Group(), -Math.PI / 2);
+          if (worldDisposed) return;
+          dome.position.set(x, getWorldGroundY(x, z) - 0.05, z);
           scene.add(dome);
           addObjectBoxCollider(dome, 0.45);
         }),
-        ...lanternSpots.map(async ([lx, lz, ly], idx) => {
-          const lan = await loadEnvModel('lantern', 0.9, () => new THREE.Group(), 0);
-          lan.position.set(lx, ly, lz);
-          scene.add(lan);
-          skyAtmo.windTargets.push({ obj: lan, amp: 0.06, freq: 2.1, phase: idx * 0.7, axis: 'x' });
+        ...PATH_LAMPS.map(async ([lx, lz], idx) => {
+          const lan = await loadEnvModel('street_lantern', 0.72, () => new THREE.Group(), 0);
+          if (!lan.userData.isCustomGlb || worldDisposed) return;
+          const height = lz < -45 ? 2.45 : 2.28;
+          const groundY = getWorldGroundY(lx, lz);
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.13, height, 8), carvedMat);
+          post.position.set(lx, groundY + height * 0.5, lz);
+          post.castShadow = true;
+          const arm = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.12, 0.76), carvedMat);
+          arm.position.set(lx, groundY + height, lz + 0.27);
+          arm.castShadow = true;
+          lan.position.set(lx, groundY + height - 0.72, lz + 0.6);
+          scene.add(post, arm, lan);
+          circles.push({ x: lx, z: lz, radius: 0.13, maxY: groundY + height });
           if (idx % 2 === 0) {
-            const pt = new THREE.PointLight(0xffb454, 14, 20);
-            pt.position.set(lx, ly - 0.3, lz);
+            const pt = pointLights.create(0xffb454, 14, 20);
+            pt.position.set(lx, groundY + height - 0.38, lz + 0.6);
             scene.add(pt);
             skyAtmo.registerLanternLight(pt, 14);
           }
@@ -1199,14 +1197,14 @@ export async function createOpenWorld(
   scene.add(genie);
 
   // Princess on Dawn Balcony beside Carved Marble Bench
-  benchModel.position.set(0, 2.8, -73);
+  benchModel.position.set(PALACE_BENCH.x, PALACE_BENCH.y, PALACE_BENCH.z);
   scene.add(benchModel);
-  princess.position.set(2.1, 2.82, -72.5);
+  princess.position.set(PALACE_BENCH.x + 1.8, PALACE_BENCH.y + 0.02, PALACE_BENCH.z + 0.45);
   princess.rotation.y = 0;
   princess.add(markShadowKeep(createContactShadow(0.58)));
   scene.add(princess);
 
-  const princessCircle: CircleCollider = { x: princess.position.x, z: princess.position.z, radius: 0.52, maxY: 4.8 };
+  const princessCircle: CircleCollider = { x: princess.position.x, z: princess.position.z, radius: 0.52 };
   const magicianCircle: CircleCollider = { x: magician.position.x, z: magician.position.z, radius: 0.56, maxY: 4.8 };
   const genieCircle: CircleCollider = { x: genie.position.x, z: genie.position.z, radius: 0, maxY: 8.5 };
   circles.push(princessCircle, magicianCircle, genieCircle);
@@ -1413,6 +1411,7 @@ export async function createOpenWorld(
     );
     m.position.set(rx, ry, rz);
     m.rotation.y = rot;
+    m.visible = false;
     scene.add(m);
     return { pos: new THREE.Vector3(rx, ry, rz), cleared: false, mesh: m };
   });
@@ -1420,7 +1419,6 @@ export async function createOpenWorld(
 
   // --- 5b. EXPANSION REGIONS (zone streamed) + 12-STEP STORY PROPS ---
   const loadedRegions = new Set<ExpansionRegionId>();
-  let regionBakeQueued = false;
   const regionGroups = new Map<ExpansionRegionId, THREE.Group>();
   const regionDeps: RegionDeps = {
     heightField,
@@ -1428,6 +1426,7 @@ export async function createOpenWorld(
     circles,
     windTargets: skyAtmo.windTargets,
     makeWater: (radius: number) => skyAtmo.createOasisWaterSystem(radius),
+    makePointLight: (color, intensity, distance) => pointLights.create(color, intensity, distance),
     registerLantern: (light, base) => skyAtmo.registerLanternLight(light, base)
   };
 
@@ -1436,10 +1435,9 @@ export async function createOpenWorld(
     loadedRegions.add(id);
     try {
       const group = buildExpansionRegion(id, regionDeps);
+      if (id !== 'sky') group.add(buildPremiumDecor(id));
       scene.add(group);
       regionGroups.set(id, group);
-      heightField.addGroundRoot(group);
-      scheduleHeightBake();
     } catch (err) {
       console.warn(`[region] ${id} build failed`, err);
     }
@@ -1448,7 +1446,10 @@ export async function createOpenWorld(
   // --- A. 王宫南阳台（m6 公主初遇 / 双人夜游起点） ---
   const balcony = new THREE.Group();
   balcony.position.set(12, 5.9, -55);
-  const balconyDeck = new THREE.Mesh(new THREE.BoxGeometry(11, 0.45, 8), marbleMat);
+  const balconyDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(11, 0.45, 8),
+    [carvedMat, carvedMat, marbleMat, carvedMat, carvedMat, carvedMat]
+  );
   balconyDeck.position.y = 0.22;
   balconyDeck.castShadow = true;
   balconyDeck.receiveShadow = true;
@@ -1458,30 +1459,26 @@ export async function createOpenWorld(
     [-5.3, 0, 0.4, 8],
     [5.3, 0, 0.4, 8]
   ] as Array<[number, number, number, number]>) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.9, bd), marbleMat);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.9, bd), carvedMat);
     rail.position.set(bx, 0.9, bz);
     rail.castShadow = true;
     balcony.add(rail);
   }
-  for (const cx of [-4.4, 4.4]) {
-    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.34, 3.2, 10), marbleMat);
-    col.position.set(cx, 2.0, -3.4);
+  const balconySupports = new THREE.BoxGeometry(0.85, 3.15, 0.85);
+  for (const [cx, cz] of [[-4.35, -2.9], [4.35, -2.9], [-4.35, 2.9], [4.35, 2.9]]) {
+    const col = new THREE.Mesh(balconySupports, carvedMat);
+    col.position.set(cx, -1.52, cz);
     col.castShadow = true;
     balcony.add(col);
+    pushStoryBoxCollider(balcony.position.x + cx, balcony.position.z + cz, 0.425, 0.425, 5.9, 2.8);
   }
-  const balconyCanopy = new THREE.Mesh(new THREE.ConeGeometry(3.2, 1.5, 8), marbleMat);
-  balconyCanopy.position.set(0, 4.3, -3.4);
-  balconyCanopy.castShadow = true;
-  balcony.add(balconyCanopy);
   scene.add(balcony);
-  heightField.registerPlatform(6.5, 17.5, -59, -51, 6.35);
-  void loadEnvModel('palace_balcony_pavilion', 7, () => new THREE.Group(), Math.PI).then((art) => {
+  heightField.registerPlatform(6.5, 17.5, -59, -51, balcony.position.y + balconyDeck.position.y + 0.225, true);
+  void loadEnvModel('palace_balcony_pavilion', 4.7, () => new THREE.Group(), 0).then((art) => {
     if (!art.userData.isCustomGlb) return;
-    balcony.clear();
-    art.position.set(12, 6.1, -55);
-    scene.add(art);
-    heightField.addGroundRoot(art);
-    scheduleHeightBake();
+    art.position.set(2.85, 0.445, -2.0);
+    balcony.add(art);
+    addObjectBoxCollider(art, 0.3);
   });
   circles.push({ x: 12, z: -58, radius: 0.3, maxY: 8 });
 
@@ -1528,7 +1525,7 @@ export async function createOpenWorld(
   cartCrystal.position.set(4.6, getWorldGroundY(4, -8) + 0.24, -8.6);
   cartCrystal.visible = false;
   scene.add(cartCrystal);
-  pushStoryBoxCollider(4, -8, 1.6, 1.2, getWorldGroundY(4, -8) + 2.6);
+  const cartCollider = pushStoryBoxCollider(4, -8, 1.6, 1.2, -Infinity);
 
   // Purple smoke trail from the cart toward the palace (m7 tracking)
   const heistTrail = new THREE.Group();
@@ -1659,7 +1656,7 @@ export async function createOpenWorld(
     cageGroup.add(art);
   });
   heightField.registerPlatform(14, 18, -70, -66, 2.85);
-  pushStoryBoxCollider(16, -68, 2.1, 2.1, 2.8 + 3.6);
+  const cageCollider = pushStoryBoxCollider(16, -68, 2.1, 2.1, -2);
 
   // Gong (里应外合·声东击西)
   const gongGroup = new THREE.Group();
@@ -1673,7 +1670,7 @@ export async function createOpenWorld(
   gongGroup.add(gongDisc);
   gongGroup.visible = false;
   scene.add(gongGroup);
-  pushStoryBoxCollider(22, -66, 1.0, 0.4, 2.8 + 2.6);
+  const gongCollider = pushStoryBoxCollider(22, -66, 1.0, 0.4, -2);
 
   // Tea tray (安眠茶路线)
   const teaTray = new THREE.Group();
@@ -1705,8 +1702,8 @@ export async function createOpenWorld(
     });
     palaceFakeLamps.push(g);
   });
-  const altarMirror1 = createBronzeMirrorMesh(-9.5, -63.5);
-  const altarMirror2 = createBronzeMirrorMesh(9.5, -63.5);
+  const altarMirror1 = createBronzeMirrorMesh(-15.4, -73.8, marbleMat);
+  const altarMirror2 = createBronzeMirrorMesh(15.4, -73.8, marbleMat);
 
   // --- G. 双人魔毯夜游 · 5 道金色玫瑰光环（m6） ---
   const dateRings: Array<{ pos: THREE.Vector3; mesh: THREE.Mesh }> = ROYAL_DATE_RINGS.map((r) => {
@@ -1734,13 +1731,14 @@ export async function createOpenWorld(
     );
     mesh.position.set(rx, ry, rz);
     mesh.rotation.y = rot;
+    mesh.visible = false;
     scene.add(mesh);
     return { pos: new THREE.Vector3(rx, ry, rz), mesh, cleared: false };
   });
 
   // --- I. 新月商港老水手（m2 暗号 / m8 皇家腰牌） ---
   const sailorNpc = createAladdinMesh(false);
-  sailorNpc.position.set(HARBOR_ANCHOR.sailor.x, analyticGroundY(HARBOR_ANCHOR.sailor.x, HARBOR_ANCHOR.sailor.z), HARBOR_ANCHOR.sailor.z);
+  sailorNpc.position.set(HARBOR_ANCHOR.sailor.x, HARBOR_ANCHOR.quay.y, HARBOR_ANCHOR.sailor.z);
   sailorNpc.rotation.y = -Math.PI * 0.75;
   sailorNpc.add(markShadowKeep(createContactShadow(0.55)));
   scene.add(sailorNpc);
@@ -1759,6 +1757,7 @@ export async function createOpenWorld(
   let hasCape = false;
   let hasCarpet = false;
   let flying = false;
+  let carpetLanding = false;
   let sittingOnBench = false;
   let magicianAsleep = false;
   let genieActivated = false;
@@ -1790,7 +1789,6 @@ export async function createOpenWorld(
   const windSafePos = new THREE.Vector3(81.5, 4.6, -15.5);
   let windSafeYaw = Math.atan2(76.0 - 81.5, -10.5 - -15.5);
   let windGateHintCooldown = 0;
-  let palaceTruthRevealed = false;
   let palaceChoiceHintShown = false;
   let finaleChoice: 'free_genie' | 'bless_city' | 'adventure' | null = null;
   let banditsDefeated = 0;
@@ -1973,7 +1971,10 @@ export async function createOpenWorld(
   function placePrincessForStage(): void {
     if (dateFlightActive) return;
     princess.scale.setScalar(1);
-    if (storyStage >= STAGE.COOP && !princessCoopDone) {
+    if (storyStage >= STAGE.LAMP_WON) {
+      princess.position.set(PALACE_BENCH.x + 1.8, PALACE_BENCH.y + 0.02, PALACE_BENCH.z + 0.45);
+      princess.rotation.y = 0;
+    } else if (storyStage >= STAGE.COOP && !princessCoopDone) {
       princess.position.set(16, 2.82, -68);
       princess.rotation.y = Math.PI;
     } else if (storyStage >= STAGE.COOP) {
@@ -1982,21 +1983,30 @@ export async function createOpenWorld(
     } else if (storyStage >= STAGE.DATE && storyStage < STAGE.COOP) {
       princess.position.set(12, 6.38, -54.4);
       princess.rotation.y = 0;
-    } else if (storyStage >= STAGE.LAMP_WON) {
-      princess.position.set(2.1, 2.82, -72.5);
-      princess.rotation.y = 0;
     } else {
-      princess.position.set(2.1, 2.82, -72.5);
+      princess.position.set(PALACE_BENCH.x + 1.8, PALACE_BENCH.y + 0.02, PALACE_BENCH.z + 0.45);
       princess.rotation.y = 0;
     }
+    syncPrincessCollider();
+  }
+
+  function syncPrincessCollider(): void {
     princessCircle.x = princess.position.x;
     princessCircle.z = princess.position.z;
+    princessCircle.minY = princess.position.y - 0.03;
+    princessCircle.maxY = princess.position.y + 1.7;
+    princessCircle.radius = dateFlightActive ? 0 : 0.52;
+  }
+
+  function palaceMirrorsActive(): boolean {
+    return storyStage === STAGE.COOP && !threeLampsRevealed;
   }
 
   /** Story-prop visibility, called on every stage change and after load. */
   function syncStoryVisuals(): void {
     const heistActive = heistTriggered && !heistSolved;
     cartHolder.visible = heistActive;
+    cartCollider.maxY = heistActive ? cartHolder.position.y + 2.6 : -Infinity;
     cartCrystal.visible = heistActive;
     heistTrail.visible = heistActive;
     heistStorm.visible = heistActive;
@@ -2008,18 +2018,22 @@ export async function createOpenWorld(
 
     for (const p of barrierPillars) {
       p.group.visible = !p.destroyed && storyStage >= STAGE.DAYNIGHT;
-      p.collider.maxY = p.destroyed ? -2 : p.group.position.y + 4.6;
+      p.collider.maxY = p.group.visible ? p.group.position.y + 4.6 : -2;
       p.crystal.visible = !p.destroyed;
     }
 
     cageGroup.visible = storyStage >= STAGE.BREACH && !princessRescued;
     gongGroup.visible = princessRescued && !princessCoopDone;
+    cageCollider.maxY = cageGroup.visible ? cageGroup.position.y + 3.6 : -2;
+    gongCollider.maxY = gongGroup.visible ? gongGroup.position.y + 2.6 : -2;
     teaTray.visible = princessRescued && !princessCoopDone && hasHerb;
 
     const lampWindow = storyStage >= STAGE.COOP && storyStage < STAGE.LAMP_WON;
-    palaceAltLamps.forEach((lamp) => {
+    palaceAltLamps.forEach((lamp, index) => {
       lamp.visible = lampWindow;
+      lamp.scale.setScalar(lampWindow && threeLampsRevealed && index === 1 ? 1.22 : 1);
     });
+    altarMirror1.visible = altarMirror2.visible = palaceMirrorsActive();
     palaceTrueLampAura.intensity = lampWindow && threeLampsRevealed ? 30 : 0;
 
     for (const r of dateRings) r.mesh.visible = dateFlightActive;
@@ -2052,6 +2066,7 @@ export async function createOpenWorld(
       return;
     }
     dateFlightActive = true;
+    carpetLanding = false;
     for (let i = 0; i < dateRingsCleared.length; i++) dateRingsCleared[i] = false;
     for (const r of dateRings) {
       r.mesh.visible = true;
@@ -2246,8 +2261,7 @@ export async function createOpenWorld(
     skyAtmo.spawnDust(16, 3.6, -68, 26, true);
     ctx.audio.playSummon();
     princess.position.set(16, 2.82, -66.2);
-    princessCircle.x = 16;
-    princessCircle.z = -66.2;
+    syncPrincessCollider();
     notify('✦ 星光牢笼碎裂！公主握住你的手：“魔法师就在圣坛，我们得里应外合。”', 4600);
     if (storyStage < STAGE.COOP) setStoryStage(STAGE.COOP);
     syncStoryVisuals();
@@ -2306,7 +2320,6 @@ export async function createOpenWorld(
   function revealThreeLamps(source: 'mirror' | 'mural'): void {
     if (threeLampsRevealed) return;
     threeLampsRevealed = true;
-    palaceTruthRevealed = true;
     skyAtmo.spawnDust(0, 4.2, -67, 30, true);
     ctx.audio.playMirrorLock();
     notify(
@@ -2402,7 +2415,7 @@ export async function createOpenWorld(
       notify('✦ 隐藏结局【共赴沙漠尽头】：公主换上青蓝骑装，双飞毯并肩升空，朝金色朝阳驶去。', 6800);
       void loadModelOrFallback('princess_travel', 1.66, () => createAladdinMesh(false)).then((m) => {
         princessTravelModel = m;
-        m.position.set(-2.2, 2.95, -72.6);
+        m.position.set(PALACE_BENCH.x - 2.2, PALACE_BENCH.y + 0.15, PALACE_BENCH.z + 0.4);
         scene.add(m);
         syncStoryVisuals();
       });
@@ -2532,7 +2545,7 @@ export async function createOpenWorld(
     storyStage = Math.max(storyStage, STAGE.LAMP_WON);
     sittingOnBench = false;
     flying = false;
-    aladdin.position.set(0, 2.9, -71.5);
+    aladdin.position.set(PALACE_BENCH.x, PALACE_BENCH.y + 0.1, PALACE_BENCH.z + 1.5);
     aladdin.rotation.y = Math.PI;
     body.vx = body.vy = body.vz = 0;
     placePrincessForStage();
@@ -2545,11 +2558,18 @@ export async function createOpenWorld(
   }
 
 
+  function playerSupportY(x: number, z: number): number {
+    const island = SKY_ISLES.find((isle) =>
+      aladdin.position.y >= isle.y - 0.45 && Math.hypot(isle.x - x, isle.z - z) < isle.radius * 0.86
+    );
+    return island?.y ?? heightField.getY(x, z, aladdin.position.y);
+  }
+
   const physicsWorld: PhysicsWorld = {
     bounds: { minX: -WORLD_BOUND, maxX: WORLD_BOUND, minZ: -WORLD_BOUND, maxZ: WORLD_BOUND },
     colliders,
     circles,
-    getGroundY: getWorldGroundY,
+    getGroundY: playerSupportY,
     customClamp: (pos, radius) => {
       if (pos.x > 66.2 && Math.abs(pos.z + 16) < 16.5 && pos.y < 13) {
         // Keep entrance open corridor completely passable when challenge hasn't sealed the door
@@ -2641,6 +2661,10 @@ export async function createOpenWorld(
     caveSealDoor.position.y = caveChallengeActive ? 3.4 : 15.0;
     const isWind = caveChallengeActive && caveActiveWish === 'wind';
     const isLight = caveChallengeActive && caveActiveWish === 'light';
+    mirror1Obj.visible = mirror2Obj.visible = isLight;
+    highWindowFrame.visible = isWind;
+    windChimeProp.visible = isWind;
+    for (const streamer of blueStreamers) streamer.visible = isWind;
     updraftGroup.visible = isWind;
     caveSafetyLedge.visible = isWind;
     lampHaloRing.visible = lampCaveModel.visible;
@@ -2733,16 +2757,6 @@ export async function createOpenWorld(
 
     secretChamberGroup.visible = isLight && m2Aligned;
 
-    const showAltLamps = storyStage >= 3 && storyStage <= 4 && !magicianAsleep;
-    palaceAltLamps.forEach((m, i) => {
-      m.visible = showAltLamps;
-      if (palaceTruthRevealed && i === 1) {
-        m.scale.setScalar(1.22);
-      } else {
-        m.scale.setScalar(1.0);
-      }
-    });
-    palaceTrueLampAura.intensity = showAltLamps && palaceTruthRevealed ? 26 : 0;
   }
 
   function syncPlayerEquipment(): void {
@@ -2926,9 +2940,9 @@ export async function createOpenWorld(
         category: 'main',
         title: '破晓露台与最后的心愿',
         description:
-          '与公主并肩坐在王宫北侧白玉长椅（0,-73），许下最后一个愿望：释放灯神 / 祝福城邦 / 【隐藏】共赴沙漠尽头。',
-        targetX: 0,
-        targetZ: -73,
+          '在王宫正殿入口左侧的白玉长椅与公主会合，许下最后一个愿望：释放灯神 / 祝福城邦 / 【隐藏】共赴沙漠尽头。',
+        targetX: PALACE_BENCH.x,
+        targetZ: PALACE_BENCH.z,
         current: st >= STAGE.FINALE ? 1 : 0,
         target: 1,
         completed: st >= STAGE.FINALE,
@@ -3582,6 +3596,7 @@ export async function createOpenWorld(
         hasCape,
         hasCarpet,
         flying,
+        carpetLanding: flying && carpetLanding,
         sprinting: body.speed > 6.8 && !flying,
         stamina: body.stamina,
         mood: skyAtmo.getMood(),
@@ -3594,6 +3609,7 @@ export async function createOpenWorld(
       },
       {
         playerX: aladdin.position.x,
+        playerY: aladdin.position.y,
         playerZ: aladdin.position.z,
         playerYaw: aladdin.rotation.y,
         cameraYaw: ctx.input.yaw,
@@ -4570,7 +4586,7 @@ export async function createOpenWorld(
       },
       radius: 4.2,
       mesh: altarMirror1,
-      enabled: () => storyStage >= STAGE.COOP && !threeLampsRevealed,
+      enabled: palaceMirrorsActive,
       onTrigger: () => {
         interactAnimTimer = 0.4;
         lampMirror1Step = (lampMirror1Step + 1) % 8;
@@ -4593,7 +4609,7 @@ export async function createOpenWorld(
       },
       radius: 4.2,
       mesh: altarMirror2,
-      enabled: () => storyStage >= STAGE.COOP && !threeLampsRevealed,
+      enabled: palaceMirrorsActive,
       onTrigger: () => {
         interactAnimTimer = 0.4;
         lampMirror2Step = (lampMirror2Step + 1) % 8;
@@ -4662,7 +4678,7 @@ export async function createOpenWorld(
     {
       id: 'npc_princess_bench',
       label: '坐在白玉长椅旁赏破晓云海 · 许下最后的心愿',
-      pos: new THREE.Vector3(0, 2.8, -73),
+      pos: new THREE.Vector3(PALACE_BENCH.x, PALACE_BENCH.y, PALACE_BENCH.z),
       radius: 4.8,
       mesh: princess,
       enabled: () => storyStage >= STAGE.LAMP_WON,
@@ -4672,7 +4688,7 @@ export async function createOpenWorld(
         flying = false;
         if (dateFlightActive) endRoyalDate(false);
         syncPlayerEquipment();
-        aladdin.position.set(-0.6, 2.85, -73.1);
+        aladdin.position.set(PALACE_BENCH.x - 0.6, PALACE_BENCH.y + 0.05, PALACE_BENCH.z - 0.1);
         aladdin.rotation.y = Math.PI;
         alignBehindPlayerCamera(0.22);
         skyAtmo.setWorldHour(5.6);
@@ -4735,6 +4751,7 @@ export async function createOpenWorld(
   function jumpToLandmark(pinId: string): void {
     const pin = WORLD_PINS.find((p) => p.id === pinId);
     if (!pin) return;
+    carpetLanding = false;
     pendingCavePostcardRoute = null;
     sittingOnBench = false;
     caveChallengeActive = false;
@@ -4915,7 +4932,7 @@ export async function createOpenWorld(
       storyStage = Math.max(storyStage, STAGE.LAMP_WON);
       skyAtmo.setWorldHour(5.6);
       ctx.audio.startAmbient('dawn');
-      aladdin.position.set(0, 3.0, -71);
+      aladdin.position.set(PALACE_BENCH.x, PALACE_BENCH.y + 0.2, PALACE_BENCH.z + 2);
       aladdin.rotation.y = Math.PI;
       placePrincessForStage();
       alignBehindPlayerCamera(0.24);
@@ -4969,36 +4986,14 @@ export async function createOpenWorld(
   /** Region streaming: load the four expansion zones as the player approaches. */
   function updateRegionStreaming(): void {
     const always = (window as unknown as { __aladdinAlwaysStream?: boolean }).__aladdinAlwaysStream;
-    if (always) {
-      for (const id of Object.keys(EXPANSION_ZONE_CENTERS) as ExpansionRegionId[]) ensureRegionLoaded(id);
-      return;
-    }
-    for (const id of Object.keys(EXPANSION_ZONE_CENTERS) as ExpansionRegionId[]) {
+    for (const id of expansionRegionIds) {
       if (loadedRegions.has(id)) continue;
-      const c = EXPANSION_ZONE_CENTERS[id];
-      // Sky islands stream only once the player has actually taken off; the
-      // ground zones stream within their activation radius.
-      const near = id === 'sky'
-        ? aladdin.position.y > 14 || Math.hypot(aladdin.position.x - c.x, aladdin.position.z - c.z) < c.r
-        : Math.hypot(aladdin.position.x - c.x, aladdin.position.z - c.z) < c.r;
-      if (near) ensureRegionLoaded(id);
+      const { centerX, centerZ, activateRadius } = EXPANSION_REGIONS[id];
+      const inRange = Math.hypot(aladdin.position.x - centerX, aladdin.position.z - centerZ) < activateRadius;
+      const near = id === 'sky' ? aladdin.position.y > 14 || (hasCarpet && inRange) : inRange;
+      if (always || near) ensureRegionLoaded(id);
     }
   }
-
-  const EXPANSION_ZONE_CENTERS: Record<ExpansionRegionId, { x: number; z: number; r: number }> = {
-    harbor: { x: 0, z: 104, r: 165 },
-    canyon: { x: -100, z: 82, r: 165 },
-    ruins: { x: -105, z: -82, r: 165 },
-    sky: { x: -20, z: 34, r: 120 }
-  };
-
-  // Boot pass: stream the zones that surround the spawn / starting landmark so
-  // the first frame already has its shells registered (loading is async).
-  window.setTimeout(() => {
-    ensureRegionLoaded('harbor');
-    ensureRegionLoaded('canyon');
-    ensureRegionLoaded('ruins');
-  }, 1200);
 
   /** Sky loading path: islands only stream once the player actually takes off. */
   function updateSkyVisitFlag(): void {
@@ -5012,7 +5007,8 @@ export async function createOpenWorld(
   /** Sky race rings (支线 s10). */
   function updateSkyRace(): void {
     for (const item of skyRaceItems) {
-      if (item.cleared) continue;
+      item.mesh.visible = flying && aladdin.position.y > 16 && !item.cleared;
+      if (!item.mesh.visible) continue;
       item.mesh.rotation.z += 0.012;
       if (aladdin.position.distanceTo(item.pos) < 4.4) {
         item.cleared = true;
@@ -5144,6 +5140,70 @@ export async function createOpenWorld(
       bard: { x: bardNpc.position.x, y: bardNpc.position.y, z: bardNpc.position.z },
       astronomer: { x: astronomerNpc.position.x, y: astronomerNpc.position.y, z: astronomerNpc.position.z }
     }),
+    collidersNear: (x: number, z: number, r = 12) =>
+      colliders
+        .filter((b) => x >= b.minX - r && x <= b.maxX + r && z >= b.minZ - r && z <= b.maxZ + r)
+        .slice(0, 8)
+        .map((b) => ({
+          x: Number(((b.minX + b.maxX) / 2).toFixed(1)),
+          z: Number(((b.minZ + b.maxZ) / 2).toFixed(1)),
+          w: Number((b.maxX - b.minX).toFixed(1)),
+          d: Number((b.maxZ - b.minZ).toFixed(1)),
+          maxY: b.maxY !== undefined ? Number(b.maxY.toFixed(1)) : null
+        })),
+    collisionProbe: (x: number, z: number) => {
+      const start = new THREE.Vector3(x, heightField.getY(x, z) + 0.4, z);
+      const test = start.clone();
+      resolveHorizontalCollisions(test, 0.48, physicsWorld);
+      return {
+        blocked: Math.hypot(test.x - start.x, test.z - start.z) > 0.01,
+        pushedX: Number((test.x - start.x).toFixed(3)),
+        pushedZ: Number((test.z - start.z).toFixed(3))
+      };
+    },
+    probeGround: (x: number, z: number) => {
+      const ray = new THREE.Raycaster(new THREE.Vector3(x, 80, z), new THREE.Vector3(0, -1, 0), 0, 200);
+      const meshes: THREE.Object3D[] = [];
+      scene.traverse((o) => {
+        const mo = o as THREE.Mesh;
+        if (mo.isMesh && mo.geometry && mo.visible) meshes.push(mo);
+      });
+      const hits = ray.intersectObjects(meshes, false);
+      return hits.slice(0, 5).map((h) => {
+        const mm = (h.object as THREE.Mesh).material as THREE.MeshStandardMaterial | THREE.MeshStandardMaterial[];
+        const m = Array.isArray(mm) ? mm[0] : mm;
+        return {
+          name: h.object.name || '(unnamed)',
+          y: Number(h.point.y.toFixed(2)),
+          hasMap: Boolean(m?.map),
+          mapSrc: m?.map?.image?.src ? String(m.map.image.src).slice(-24) : null,
+          repeat: m?.map?.repeat?.x ?? null,
+          color: m?.color?.getHexString?.() ?? null
+        };
+      });
+    },
+    getGroundInfo: () => {
+      const info: Array<Record<string, unknown>> = [];
+      scene.traverse((o: unknown) => {
+        const obj = o as { isMesh?: boolean; name?: string; visible?: boolean; position?: { y: number }; material?: { map?: { image?: { src?: string }; repeat?: { x: number } }; normalMap?: unknown; vertexColors?: boolean; color?: { getHexString(): string } } };
+        if (!obj.isMesh) return;
+        if (obj.name === 'fallbackTerrain' || /^terrain_/.test(obj.name ?? '') || /terrain_art/.test(obj.name ?? '')) {
+          const m = obj.material ?? {};
+          info.push({
+            name: obj.name ?? '',
+            visible: obj.visible !== false,
+            y: obj.position?.y ?? 0,
+            hasMap: Boolean(m.map),
+            mapSrc: m.map?.image?.src ? String(m.map.image.src).slice(-26) : null,
+            repeat: m.map?.repeat?.x ?? null,
+            hasNormal: Boolean(m.normalMap),
+            vc: m.vertexColors ?? false,
+            color: m.color?.getHexString?.() ?? null
+          });
+        }
+      });
+      return info.slice(0, 8);
+    },
     getCameraState: () => ({
       cameraYaw: ctx.input.yaw,
       cameraPitch: ctx.input.pitch,
@@ -5152,6 +5212,7 @@ export async function createOpenWorld(
     }),
     teleport: (x: number, y: number, z: number) => {
       aladdin.position.set(x, y, z);
+      carpetLanding = false;
       body.vx = body.vy = body.vz = body.speed = 0;
       // Snap the carpet cruise height too, otherwise a teleport above ground
       // makes the player appear to "fall through" floating islands.
@@ -5204,6 +5265,7 @@ export async function createOpenWorld(
     },
     teleportToSkyIsle: (idx = 1) => {
       const isle = SKY_ISLES[Math.max(0, Math.min(SKY_ISLES.length - 1, idx))];
+      carpetLanding = false;
       aladdin.position.set(isle.x, isle.y + 1.2, isle.z);
       carpetCruiseY = isle.y + 1.2;
       flying = hasCarpet;
@@ -5221,10 +5283,40 @@ export async function createOpenWorld(
       syncCaveVisuals();
     },
     completeCaveExit: (route: 'wind' | 'light') => completeCaveEscape(route),
-    getCollidersCount: () => ({ boxes: colliders.length, circles: circles.length }),
+    getCollidersCount: () => ({ boxes: colliders.length, circles: circles.length, auto: { ...autoColliderBinder.stats } }),
     openSundialPanelForTest: () => openSundialPanel(),
     openFateTreeForTest: () => openFateTree(),
     openPostcardGalleryForTest: () => openPostcardGallery(),
+    /** QA: what actually got mounted in the scene (GLB swap verification). */
+    getSceneStats: () => {
+      let meshes = 0;
+      let tris = 0;
+      const big: Array<{ name: string; tris: number; y: number }> = [];
+      scene.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh || !m.geometry) return;
+        meshes++;
+        const t = m.geometry.index
+          ? m.geometry.index.count / 3
+          : (m.geometry.attributes.position?.count ?? 0) / 3;
+        tris += t;
+        if (t > 3000) big.push({ name: o.name || o.parent?.name || '(anon)', tris: Math.round(t), y: +o.getWorldPosition(new THREE.Vector3()).y.toFixed(1) });
+      });
+      const regions: Array<{ id: string; children: number; meshes: number; tris: number; names: string[] }> = [];
+      for (const [id, g] of regionGroups) {
+        let rm = 0, rt = 0;
+        const names: string[] = [];
+        g.traverse((o) => {
+          const m2 = o as THREE.Mesh;
+          if (!m2.isMesh || !m2.geometry) return;
+          rm++;
+          rt += m2.geometry.index ? m2.geometry.index.count / 3 : (m2.geometry.attributes.position?.count ?? 0) / 3;
+          if (names.length < 6) names.push(o.name || '(anon)');
+        });
+        regions.push({ id, children: g.children.length, meshes: rm, tris: Math.round(rt), names });
+      }
+      return { meshes, tris: Math.round(tris), bigMeshes: big.sort((a, b) => b.tris - a.tris).slice(0, 12), regions };
+    },
     getStoryDebug: () => ({
       storyStage,
       banditRoadCleared,
@@ -5242,7 +5334,6 @@ export async function createOpenWorld(
       finaleChoice,
       unlockedPostcards: [...unlockedPostcards],
       regionsLoaded: [...loadedRegions],
-      heightBake: heightField.getCoverage(),
       missingAssets: getMissingAssets()
     }),
     teleportToStoryStep: (step: number) => {
@@ -5305,25 +5396,15 @@ export async function createOpenWorld(
     },
     getGroundY: getWorldGroundY,
     groundSamplingReport: () => {
-      // Count how many 1m cells resolve to a non-analytic surface; proves the
-      // baked grid actually overlays the art geometry once it exists.
       let exact = 0;
       let total = 0;
       for (let x = -WORLD_BOUND; x <= WORLD_BOUND; x += 6) {
         for (let z = -WORLD_BOUND; z <= WORLD_BOUND; z += 6) {
           total += 1;
-          const baked = getWorldGroundY(x, z);
-          if (Number.isFinite(baked)) exact += 1;
+          if (Number.isFinite(heightField.getY(x, z))) exact += 1;
         }
       }
-      return { resolved: exact, total, coverage: heightField.getCoverage() };
-    },
-    bakeHeightField: async () => {
-      heightField.clear();
-      heightField.addGroundRoot(fallbackTerrain);
-      for (const child of [...regionGroups.values()]) heightField.addGroundRoot(child);
-      await heightField.bakeAsync();
-      return heightField.getCoverage();
+      return { resolved: exact, total };
     }
   };
 
@@ -5331,6 +5412,14 @@ export async function createOpenWorld(
   if (ctx.state.useSavedGame) {
     restoreFromSave();
   }
+  // Let the first streaming batch (houses / palms / domes / lamps) land while the
+  // loading screen is still up: its materials then compile once with the rest of
+  // the scene instead of freezing the first seconds of play. Capped so a slow
+  // network can never hang the start.
+  await Promise.race([
+    initialStreaming.catch(() => undefined),
+    new Promise<void>((resolve) => window.setTimeout(resolve, 2500))
+  ]);
   syncPlayerEquipment();
   ctx.audio.startAmbient('warm');
   updateUI(0);
@@ -5370,8 +5459,10 @@ export async function createOpenWorld(
       camAspect: camera.aspect,
       camPos: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
       playerYaw: aladdin.rotation.y,
-      motion: heroMotion?.activeState,
+      motion: playerWaterMode === 'swim' ? 'swim' : heroMotion?.activeState,
       motionSpeed: body.speed,
+      waterMode: playerWaterMode,
+      swimTilt,
       x: aladdin.position.x,
       y: aladdin.position.y,
       z: aladdin.position.z,
@@ -5450,26 +5541,39 @@ export async function createOpenWorld(
     enterCaveTrial,
     startCaveReplayCheckpoint,
     toggleCarpetFlight: () => {
-      if (ctx.input.isWorldInputLocked() || ctx.ui.isCaveModalOpen?.()) return;
+      if (ctx.input.isWorldInputLocked() || ctx.ui.isCaveModalOpen?.() || rubModeActive) {
+        ctx.ui.showSubtitle('请先结束当前对话或许愿，再操作飞毯。', 2600);
+        return;
+      }
+      if (flying) {
+        if (carpetLanding) return;
+        if (dateFlightActive) endRoyalDate(true);
+        carpetLanding = true;
+        body.vx = body.vy = body.vz = 0;
+        updateUI(lastElapsed);
+        return;
+      }
       if (caveChallengeActive && caveActiveWish === 'light') {
         ctx.audio.playChime(1.2);
-        ctx.ui.showSubtitle('本轮许下了【借光】之愿，利用洞内的青铜古镜照亮密道吧！', 2800);
+        ctx.ui.showSubtitle('【借光】试炼中无法骑乘飞毯。转动青铜古镜，照亮密道。', 3500);
         return;
       }
       if (!hasCarpet && !(caveChallengeActive && caveActiveWish === 'wind')) {
         ctx.audio.playChime(1.1);
-        ctx.ui.showSubtitle('尚未唤醒自由飞毯！前往东方【奇迹狮窟】取回旧油灯并向灯神许愿吧。', 3000);
+        ctx.ui.showSubtitle(
+          hasLamp
+            ? '飞毯尚未唤醒。前往【月光露台】，向灯神许愿。'
+            : '飞毯尚未唤醒。先去【奇迹狮窟】取回神灯。',
+          3500
+        );
         return;
       }
       sittingOnBench = false;
-      flying = !flying;
-      if (flying) {
-        carpetCruiseY = Math.max(aladdin.position.y + 2.2, getWorldGroundY(aladdin.position.x, aladdin.position.z) + 2.4);
-        ctx.audio.startAmbient('flight');
-      } else {
-        body.vy = 0;
-        ctx.audio.startAmbient(skyAtmo.getMood() === 'dawn' ? 'dawn' : 'warm');
-      }
+      flying = true;
+      carpetLanding = false;
+      carpetCruiseY = Math.max(aladdin.position.y + 2.2, playerSupportY(aladdin.position.x, aladdin.position.z) + 2.4);
+      body.vy = 0;
+      ctx.audio.startAmbient('flight');
       syncPlayerEquipment();
       saveNow();
       updateUI(lastElapsed);
@@ -5493,6 +5597,8 @@ export async function createOpenWorld(
       npcAnimFrame += 1;
       ctx.input.update(dt);
       skyAtmo.update(dt, elapsed, aladdin.position);
+      waterPhysics.update(dt, camera);
+      footprints.update(dt);
 
       if (startVoiceTimer > 0) {
         startVoiceTimer -= dt;
@@ -5507,7 +5613,10 @@ export async function createOpenWorld(
         lightCullAccum = 0;
         const px = aladdin.position.x;
         const pz = aladdin.position.z;
-        const inCaveBand = px > 52 && pz > -36 && pz < 4;
+        const inCaveBand = px > 52 && px < 109 && Math.abs(pz + 16) < 17 && aladdin.position.y < 17;
+        caveDome.visible = inCaveBand;
+        caveGodRay.visible = inCaveBand && !caveChallengeActive;
+        lampHaloRing.visible = inCaveBand && lampCaveModel.visible;
         caveLight.visible = inCaveBand;
         lampRimLight.visible = inCaveBand && lampCaveModel.visible;
         muralLight.visible = inCaveBand && lightDoorOpen;
@@ -5598,8 +5707,27 @@ export async function createOpenWorld(
       // Movement & Flight Physics
       const modalLocked = ctx.input.isWorldInputLocked() || Boolean(ctx.ui.isCaveModalOpen?.());
       let horizSpeed = 0;
+      if (!flying) carpetLanding = false;
       if (!sittingOnBench && !rubModeActive && !modalLocked) {
-        if (flying) {
+        if (flying && carpetLanding) {
+          const { x, z } = aladdin.position;
+          const water = waterPhysics.sample(x, z);
+          const floor = playerSupportY(x, z);
+          const landingHeight = water.mode === 'dry' ? floor : Math.max(floor, water.surfaceY);
+          aladdin.position.y = Math.max(landingHeight, aladdin.position.y - 12 * dt);
+          resolveHorizontalCollisions(aladdin.position, body.radius, physicsWorld);
+          if (aladdin.position.y <= landingHeight + 0.02) {
+            flying = false;
+            carpetLanding = false;
+            body.grounded = landingHeight === floor;
+            body.vy = 0;
+            ctx.input.consumeJump();
+            syncPlayerEquipment();
+            ctx.audio.startAmbient(skyAtmo.getMood() === 'dawn' ? 'dawn' : 'warm');
+            saveNow(true);
+            updateUI(elapsed);
+          }
+        } else if (flying) {
           const move = ctx.input.getMoveVector();
           const mag = Math.hypot(move.x, move.z);
           const cruiseSpeed = ctx.input.isSprinting() ? 15.0 : 10.5;
@@ -5639,21 +5767,82 @@ export async function createOpenWorld(
           aladdin.position.x = THREE.MathUtils.clamp(aladdin.position.x + body.vx * dt, -WORLD_BOUND, WORLD_BOUND);
           aladdin.position.z = THREE.MathUtils.clamp(aladdin.position.z + body.vz * dt, -WORLD_BOUND, WORLD_BOUND);
           resolveHorizontalCollisions(aladdin.position, 0.85, physicsWorld, false);
-          const minY = getWorldGroundY(aladdin.position.x, aladdin.position.z) + 0.65;
+          const minY = playerSupportY(aladdin.position.x, aladdin.position.z) + 0.65;
           carpetCruiseY = THREE.MathUtils.clamp(carpetCruiseY, minY, 52);
           aladdin.position.y += (carpetCruiseY + Math.sin(elapsed * 2.5) * 0.14 - aladdin.position.y) * Math.min(1, dt * 10);
           horizSpeed = Math.hypot(body.vx, body.vz);
           animateMagicCarpet(playerCarpet, elapsed, 1 + horizSpeed * 0.08);
         } else {
+          const water = waterPhysics.sample(aladdin.position.x, aladdin.position.z);
+          const swimming = water.mode === 'swim' && aladdin.position.y <= water.surfaceY + 0.14;
+          const wading = water.mode === 'wade' && aladdin.position.y <= water.surfaceY + 0.14;
+          const speedScale = wading ? 0.8 : 1;
           horizSpeed = stepCharacterPhysics(aladdin, body, ctx.input, physicsWorld, dt, {
-            walkSpeed: heroMotion ? 1.25 : 2.4,
-            jogSpeed: heroMotion ? 2.85 : 5.4,
-            sprintSpeed: 8.8
+            walkSpeed: swimming ? 1.5 : (heroMotion ? 2.05 : 3.4) * speedScale,
+            jogSpeed: swimming ? 2.1 : (heroMotion ? 2.85 : 5.4) * speedScale,
+            sprintSpeed: swimming ? 2.1 : 9.4 * speedScale,
+            swimming
           });
         }
       } else {
         body.vx = body.vz = 0;
         body.speed = 0;
+      }
+
+      // ---- Water: wade slows you down, deep water floats and swims ----
+      let inWaterMode: WaterSample['mode'] = 'dry';
+      if (!flying) {
+        const wet = waterPhysics.sample(aladdin.position.x, aladdin.position.z);
+        // The player can stand on a pier, or jump, above the same XZ as a water zone.
+        if (aladdin.position.y <= wet.surfaceY + 0.14) inWaterMode = wet.mode;
+        if (inWaterMode === 'swim') {
+          // Float with the body pitched forward like a swimmer, head above water.
+          const bob = Math.sin(elapsed * 2.6) * 0.05;
+          const floatY = wet.surfaceY - 0.52 + bob;
+          aladdin.position.y += (floatY - aladdin.position.y) * Math.min(1, dt * 5.5);
+          body.vy = 0;
+          body.grounded = false;
+          body.vx *= Math.exp(-1.1 * dt);
+          body.vz *= Math.exp(-1.1 * dt);
+          horizSpeed = Math.min(horizSpeed, 2.1);
+        } else if (inWaterMode === 'wade') {
+          body.vx *= Math.exp(-0.75 * dt);
+          body.vz *= Math.exp(-0.75 * dt);
+          horizSpeed *= 0.8;
+        }
+        // Wakes: rings where you move through shallow water.
+        if (inWaterMode !== 'dry' && (horizSpeed > 0.6 || body.justJumped || body.justLanded)) {
+          waterAccum += dt;
+          const gap = horizSpeed > 4.5 ? 0.16 : 0.3;
+          if (waterAccum > gap) {
+            waterAccum = 0;
+            const wakeStrength = inWaterMode === 'swim' ? 0.85 : Math.min(1, 0.3 + horizSpeed * 0.1);
+            waterPhysics.splash(aladdin.position.x, aladdin.position.z, wakeStrength);
+          }
+        }
+      }
+      playerWaterMode = inWaterMode;
+      const targetSwimTilt = inWaterMode === 'swim' ? 1.02 : 0;
+      swimTilt += (targetSwimTilt - swimTilt) * Math.min(1, dt * 5);
+
+      // ---- Footprints: distance-driven so they land on every stride ----
+      if (!flying && body.grounded && inWaterMode === 'dry' && horizSpeed > 0.25) {
+        printAccum += horizSpeed * dt;
+        if (printAccum > 0.82) {
+          printAccum = 0;
+          printFlip = -printFlip;
+          const yaw = aladdin.rotation.y;
+          const side = printFlip * 0.15;
+          footprints.step(
+            aladdin.position.x + Math.cos(yaw) * side,
+            aladdin.position.y,
+            aladdin.position.z - Math.sin(yaw) * side,
+            yaw,
+            groundKindAt(aladdin.position.x, aladdin.position.z)
+          );
+        }
+      } else if (!body.grounded || inWaterMode !== 'dry') {
+        printAccum = 0;
       }
 
       // Active Dual-Route Lion Cave Runtime Progress
@@ -5701,7 +5890,7 @@ export async function createOpenWorld(
           ctx.audio.playWindChime();
         }
         // Friendly nearest safe-point recovery if player dips low before exiting
-        if (aladdin.position.x > 67.2 && aladdin.position.y < 2.2) {
+        if (flying && !carpetLanding && aladdin.position.x > 67.2 && aladdin.position.y < 2.2) {
           aladdin.position.copy(windSafePos);
           carpetCruiseY = windSafePos.y;
           aladdin.rotation.y = windSafeYaw;
@@ -5743,8 +5932,22 @@ export async function createOpenWorld(
           skyAtmo.spawnDust(aladdin.position.x, aladdin.position.y, aladdin.position.z, 5, false);
         } else if (body.justLanded) {
           skyAtmo.spawnDust(aladdin.position.x, aladdin.position.y, aladdin.position.z, 4, false);
+          footprints.burst(
+            aladdin.position.x,
+            aladdin.position.y,
+            aladdin.position.z,
+            groundKindAt(aladdin.position.x, aladdin.position.z),
+            body.landImpact
+          );
         } else if (body.justJumped) {
           skyAtmo.spawnDust(aladdin.position.x, aladdin.position.y, aladdin.position.z, 3, false);
+          footprints.burst(
+            aladdin.position.x,
+            aladdin.position.y,
+            aladdin.position.z,
+            groundKindAt(aladdin.position.x, aladdin.position.z),
+            0.5
+          );
         }
       }
       if (horizSpeed > 0.8 || flying) {
@@ -5775,6 +5978,7 @@ export async function createOpenWorld(
       const stopping = ctx.input.getDesiredSpeedMode().mode === 'idle';
       let aladdinState: AnimState = 'idle';
       if (sittingOnBench || flying) aladdinState = 'sit';
+      else if (inWaterMode === 'swim') aladdinState = 'swim';
       else if (combatAnim) aladdinState = combatAnim.state;
       else if (interactAnimTimer > 0) aladdinState = 'interact';
       else if (!body.grounded) aladdinState = body.vy > 1.4 ? 'jump' : 'fall';
@@ -5784,6 +5988,7 @@ export async function createOpenWorld(
       else if (horizSpeed > 3.6) aladdinState = 'jog';
       else if (horizSpeed > 0.16) aladdinState = 'walk';
 
+      aladdin.rotation.x = swimTilt;
       animateCharacter(aladdin, {
         state: aladdinState,
         speed: horizSpeed,
@@ -5804,11 +6009,19 @@ export async function createOpenWorld(
           if (!flying && body.grounded && horizSpeed > 3.4) {
             skyAtmo.spawnDust(aladdin.position.x, aladdin.position.y, aladdin.position.z, 1, false);
           }
+          if (!flying && body.grounded && inWaterMode === 'dry') {
+            footprints.step(
+              aladdin.position.x,
+              aladdin.position.y,
+              aladdin.position.z,
+              aladdin.rotation.y,
+              groundKindAt(aladdin.position.x, aladdin.position.z)
+            );
+          }
         }
       });
 
       // Animate Named & Strolling NPCs with randomized organic gestures & player-aware facing
-      const NPC_LIVING_CYCLE: AnimState[] = ['idle', 'look_around', 'talk', 'wave', 'stretch', 'salute'];
       const animateLivingNpc = (
         npc: THREE.Group,
         baseRot: number,
@@ -5871,8 +6084,7 @@ export async function createOpenWorld(
       magicianCircle.x = magician.position.x;
       magicianCircle.z = magician.position.z;
       magicianCircle.maxY = magician.position.y + 3.0;
-      princessCircle.x = princess.position.x;
-      princessCircle.z = princess.position.z;
+      syncPrincessCollider();
       genieCircle.radius = genie.visible ? 1.0 : 0;
 
       for (let i = 0; i < citizens.length; i++) {
@@ -5928,7 +6140,8 @@ export async function createOpenWorld(
 
       // Clear Sky Flight Rings
       for (const ring of skyRings) {
-        if (ring.cleared) continue;
+        ring.mesh.visible = flying && aladdin.position.y > 6 && !ring.cleared;
+        if (!ring.mesh.visible) continue;
         ring.mesh.rotation.z = elapsed * 0.6;
         if (aladdin.position.distanceTo(ring.pos) < 4.2) {
           ring.cleared = true;
@@ -6003,14 +6216,6 @@ export async function createOpenWorld(
       if (storyZoneTimer >= 0.25) {
         storyZoneTimer = 0;
         updateRegionStreaming();
-        // Retry the height bake once the streamed region meshes are in place.
-        if (heightField.getCoverage().cells < 1000 && !regionBakeQueued && regionGroups.size > 0) {
-          regionBakeQueued = true;
-          window.setTimeout(() => {
-            regionBakeQueued = false;
-            scheduleHeightBake();
-          }, 1500);
-        }
         updateSkyVisitFlag();
         checkHeistTrigger();
         if (gongDistractionTimer > 0) gongDistractionTimer = 0;
@@ -6118,6 +6323,7 @@ export async function createOpenWorld(
 
       camera.position.lerp(camDesired, 1 - Math.exp(-9.5 * dt));
       camera.lookAt(aladdin.position.x, aladdin.position.y + 1.25, aladdin.position.z);
+      pointLights.update(aladdin.position);
 
       // Update Minimap & HUD telemetry ~12Hz to save mobile CPU
       uiRefreshAccum += dt;
@@ -6128,6 +6334,9 @@ export async function createOpenWorld(
     },
     dispose: () => {
       worldDisposed = true;
+      heightField.dispose();
+      if (activeHeightField === heightField) activeHeightField = null;
+      restoreDistanceLod();
       disposeSceneResources(scene);
     }
   };

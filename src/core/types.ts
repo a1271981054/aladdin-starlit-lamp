@@ -140,6 +140,7 @@ export interface InventoryState {
   hasCape: boolean;
   hasCarpet: boolean;
   flying: boolean;
+  carpetLanding: boolean;
   sprinting: boolean;
   stamina: number;
   mood: TimeMood;

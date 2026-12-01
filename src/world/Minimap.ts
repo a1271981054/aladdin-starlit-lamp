@@ -1,3 +1,6 @@
+import { ATLAS_EDGE, createWorldAtlas } from './WorldAtlas';
+import { SKY_ISLES } from './WorldTerrain';
+
 export interface WorldPin {
   id: string;
   label: string;
@@ -12,6 +15,7 @@ export interface WorldPin {
 
 export interface MinimapState {
   playerX: number;
+  playerY: number;
   playerZ: number;
   playerYaw: number;
   cameraYaw: number;
@@ -21,46 +25,48 @@ export interface MinimapState {
   pins: WorldPin[];
 }
 
-/**
- * Projects 3D world coordinates (wx, wz) onto normalized [0..1] UV coordinates
- * matching the hand-painted top-down parchment map (/ui/world_map_art.jpg).
- */
-function worldToMapUV(wx: number, wz: number): [number, number] {
-  const u = Math.max(0.04, Math.min(0.96, 0.5 + wx * (0.29 / 52)));
-  const v = Math.max(0.05, Math.min(0.95, 0.53 + wz * (0.31 / 62)));
-  return [u, v];
-}
+const fullLabelOffsets: Record<string, readonly [number, number]> = {
+  bazaar: [35, 27], terrace: [-48, -17], cave: [53, -24], sky: [42, 24], harbor: [44, -24]
+};
 
-/**
- * Dual canvas renderer for:
- * 1) Live Heading-Up Rotating Circular Minimap (rotates smoothly with cameraYaw + N compass marker)
- * 2) North-Up Full World Map & Fast Travel modal backed by AI parchment map art.
- */
+/** Heading-up local map and north-up world map using the same atlas. */
 export class WorldMapRenderer {
   private miniCanvas: HTMLCanvasElement;
   private miniCtx: CanvasRenderingContext2D;
   private fullCanvas: HTMLCanvasElement;
   private fullCtx: CanvasRenderingContext2D;
-  private mapImg: HTMLImageElement;
-  private mapReady = false;
+  private readonly atlasArtwork = new Image();
+  private atlas: HTMLCanvasElement | null = null;
   private lastMiniKey = '';
-  private lastFullState: MinimapState | null = null;
-  private lastFullHighlightId: string | null = null;
 
   constructor(miniCanvas: HTMLCanvasElement, fullCanvas: HTMLCanvasElement) {
     this.miniCanvas = miniCanvas;
     this.miniCtx = miniCanvas.getContext('2d')!;
     this.fullCanvas = fullCanvas;
     this.fullCtx = fullCanvas.getContext('2d')!;
+    this.atlasArtwork.addEventListener('load', () => {
+      this.atlas = null;
+      this.lastMiniKey = '';
+    }, { once: true });
+    this.atlasArtwork.src = './ui/world-map-image2.webp';
+  }
 
-    this.mapImg = new Image();
-    this.mapImg.onload = () => {
-      this.mapReady = true;
-      if (this.lastFullState) {
-        this.renderFullMap(this.lastFullState, this.lastFullHighlightId);
-      }
+  private getAtlas(): HTMLCanvasElement {
+    const artwork = this.atlasArtwork.naturalWidth > 0 ? this.atlasArtwork : undefined;
+    this.atlas ??= createWorldAtlas(artwork);
+    return this.atlas;
+  }
+
+  private fullProjection() {
+    const { width, height } = this.fullCanvas;
+    const size = Math.min(width, height) - 34;
+    const left = (width - size) / 2;
+    const top = (height - size) / 2;
+    const scale = size / (ATLAS_EDGE * 2);
+    return {
+      left, top, size,
+      toPixel: (x: number, z: number): [number, number] => [left + (x + ATLAS_EDGE) * scale, top + (z + ATLAS_EDGE) * scale]
     };
-    this.mapImg.src = './ui/world_map_art.jpg';
   }
 
   private drawPlayerArrow(ctx: CanvasRenderingContext2D, px: number, py: number, rotRad: number, radius: number): void {
@@ -82,172 +88,139 @@ export class WorldMapRenderer {
   }
 
   renderMinimap(state: MinimapState): void {
-    const collectedMask = state.shards.reduce((acc, s, i) => (s.collected ? acc | (1 << i) : acc), 0);
-    const qKey = `${state.playerX.toFixed(1)},${state.playerZ.toFixed(1)},${Math.round(state.playerYaw * 80)},${Math.round(
-      state.cameraYaw * 80
-    )},${state.objectiveX ?? ''},${state.objectiveZ ?? ''},${collectedMask},${this.mapReady ? 1 : 0}`;
-    if (qKey === this.lastMiniKey) return;
-    this.lastMiniKey = qKey;
+    const mask = state.shards.reduce((acc, shard, i) => (shard.collected ? acc | (1 << i) : acc), 0);
+    const inSky = state.playerY >= 17;
+    const key = [state.playerX.toFixed(1), state.playerZ.toFixed(1), Math.round(state.playerYaw * 80),
+      Math.round(state.cameraYaw * 80), state.objectiveX, state.objectiveZ, mask, inSky].join(',');
+    if (key === this.lastMiniKey) return;
+    this.lastMiniKey = key;
 
-    const size = this.miniCanvas.width;
-    const half = size * 0.5;
     const ctx = this.miniCtx;
+    const size = this.miniCanvas.width;
+    const half = size / 2;
+    const scale = half / (inSky ? 64 : 37);
+    const angle = state.cameraYaw;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const toPixel = (x: number, z: number): [number, number] => {
+      const dx = (x - state.playerX) * scale;
+      const dz = (z - state.playerZ) * scale;
+      return [half + dx * cos - dz * sin, half + dx * sin + dz * cos];
+    };
+    const within = (x: number, z: number, pad = 12): boolean => Math.hypot(x - half, z - half) < half - pad;
     ctx.clearRect(0, 0, size, size);
-
-    const [cu, cv] = worldToMapUV(state.playerX, state.playerZ);
-    const spanV = 0.22;
-    const aspect =
-      this.mapReady && this.mapImg.naturalHeight > 0 ? this.mapImg.naturalWidth / this.mapImg.naturalHeight : 16 / 9;
-    const spanU = spanV / aspect;
-    // Scale px per UV delta using full image diagonal coverage so rotation never clips corners
-    const pxPerSpanU = size / (spanU * 2);
-    const pxPerSpanV = size / (spanV * 2);
-
     ctx.save();
     ctx.beginPath();
     ctx.arc(half, half, half, 0, Math.PI * 2);
     ctx.clip();
+    ctx.fillStyle = '#2b2625';
+    ctx.fillRect(0, 0, size, size);
 
-    if (this.mapReady && this.mapImg.naturalWidth > 0) {
-      const iw = this.mapImg.naturalWidth;
-      const ih = this.mapImg.naturalHeight;
-      // Rotate world map by cameraYaw so UP on minimap matches forward camera view (-Z when yaw=0)
-      ctx.save();
-      ctx.translate(half, half);
-      ctx.rotate(state.cameraYaw);
-      ctx.drawImage(this.mapImg, -cu * (iw / (spanU * 2 * iw)) * size, -cv * (ih / (spanV * 2 * ih)) * size, size / (spanU * 2), size / (spanV * 2));
-      ctx.restore();
-
-      const cosY = Math.cos(state.cameraYaw);
-      const sinY = Math.sin(state.cameraYaw);
-      const toMiniPx = (wx: number, wz: number): [number, number] => {
-        const [u, v] = worldToMapUV(wx, wz);
-        const dx = (u - cu) * pxPerSpanU;
-        const dy = (v - cv) * pxPerSpanV;
-        return [half + dx * cosY - dy * sinY, half + dx * sinY + dy * cosY];
-      };
-
-      // Subtle dark outer vignette
-      const vig = ctx.createRadialGradient(half, half, size * 0.28, half, half, half);
-      vig.addColorStop(0, 'rgba(0,0,0,0)');
-      vig.addColorStop(1, 'rgba(8,12,26,0.48)');
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, size, size);
-
-      for (const s of state.shards) {
-        if (s.collected) continue;
-        const [px, py] = toMiniPx(s.x, s.z);
-        ctx.fillStyle = '#ffe56b';
-        ctx.strokeStyle = '#1b1406';
-        ctx.lineWidth = 1.4;
+    ctx.save();
+    ctx.translate(half, half);
+    ctx.rotate(angle);
+    ctx.scale(scale, scale);
+    ctx.translate(-state.playerX, -state.playerZ);
+    ctx.drawImage(this.getAtlas(), -ATLAS_EDGE, -ATLAS_EDGE, ATLAS_EDGE * 2, ATLAS_EDGE * 2);
+    if (inSky) {
+      for (const isle of SKY_ISLES) {
         ctx.beginPath();
-        ctx.arc(px, py, 3.3, 0, Math.PI * 2);
+        ctx.arc(isle.x, isle.z, isle.radius, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(116,227,234,0.32)';
+        ctx.strokeStyle = '#adf5e7';
+        ctx.lineWidth = 0.58;
+        ctx.setLineDash([1.35, 1.1]);
         ctx.fill();
         ctx.stroke();
       }
+    }
+    ctx.restore();
 
-      for (const pin of state.pins) {
-        const [px, py] = toMiniPx(pin.x, pin.z);
-        // Clamp off-edge pins gently inside compass rim for directional guidance
-        const rx = px - half;
-        const ry = py - half;
-        const d = Math.hypot(rx, ry);
-        const maxR = half - 14;
-        const fx = d > maxR ? half + (rx / d) * maxR : px;
-        const fy = d > maxR ? half + (ry / d) * maxR : py;
-        ctx.fillStyle = pin.color;
-        ctx.strokeStyle = '#fff5d1';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(fx, fy, 4.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
+    const shade = ctx.createRadialGradient(half, half, half * 0.64, half, half, half);
+    shade.addColorStop(0, 'rgba(19,25,33,0)');
+    shade.addColorStop(1, 'rgba(19,25,33,0.54)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, size, size);
 
-      if (typeof state.objectiveX === 'number' && typeof state.objectiveZ === 'number') {
-        const [ox, oy] = toMiniPx(state.objectiveX, state.objectiveZ);
-        const rx = ox - half;
-        const ry = oy - half;
-        const d = Math.hypot(rx, ry);
-        const maxR = half - 14;
-        const fx = d > maxR ? half + (rx / d) * maxR : ox;
-        const fy = d > maxR ? half + (ry / d) * maxR : oy;
-
-        // Golden dashed guidance line visible directly inside top-left minimap
-        if (d > 8) {
-          ctx.save();
-          ctx.setLineDash([7, 5]);
-          ctx.lineCap = 'round';
-          ctx.strokeStyle = 'rgba(12, 18, 38, 0.72)';
-          ctx.lineWidth = 4.2;
-          ctx.beginPath();
-          ctx.moveTo(half, half);
-          ctx.lineTo(fx, fy);
-          ctx.stroke();
-
-          ctx.strokeStyle = 'rgba(255, 224, 122, 0.92)';
-          ctx.lineWidth = 2.4;
-          ctx.beginPath();
-          ctx.moveTo(half, half);
-          ctx.lineTo(fx, fy);
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        ctx.fillStyle = 'rgba(255, 209, 92, 0.24)';
-        ctx.strokeStyle = '#ffd15c';
-        ctx.lineWidth = 2.6;
-        ctx.beginPath();
-        ctx.arc(fx, fy, 8.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        // Directional chevron pointer along perimeter when target lies outside minimap radius
-        if (d > maxR) {
-          const ang = Math.atan2(ry, rx);
-          ctx.save();
-          ctx.translate(fx, fy);
-          ctx.rotate(ang);
-          ctx.fillStyle = '#fff4c8';
-          ctx.beginPath();
-          ctx.moveTo(6.2, 0);
-          ctx.lineTo(-2.2, -4.2);
-          ctx.lineTo(-0.4, 0);
-          ctx.lineTo(-2.2, 4.2);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        }
-      }
-
-      // Orbiting North ('N') compass badge synced to camera rotation
-      const northAngle = state.cameraYaw - Math.PI * 0.5;
-      const nr = half - 13;
-      const nx = half + Math.cos(northAngle) * nr;
-      const ny = half + Math.sin(northAngle) * nr;
-      ctx.fillStyle = 'rgba(12, 18, 42, 0.92)';
-      ctx.strokeStyle = '#ffd27d';
-      ctx.lineWidth = 1.5;
+    for (const shard of state.shards) {
+      if (shard.collected) continue;
+      const [x, z] = toPixel(shard.x, shard.z);
+      if (!within(x, z)) continue;
+      ctx.fillStyle = '#ffde8a';
+      ctx.strokeStyle = '#2c221a';
+      ctx.lineWidth = 1.55;
       ctx.beginPath();
-      ctx.arc(nx, ny, 8.5, 0, Math.PI * 2);
+      ctx.arc(x, z, 3.65, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#ffdf88';
-      ctx.font = 'bold 11px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('N', nx, ny + 0.5);
-
-      // Center player arrow oriented relative to heading-up camera
-      const relArrowRot = state.cameraYaw - state.playerYaw + Math.PI;
-      this.drawPlayerArrow(ctx, half, half, relArrowRot, 8.8);
-      ctx.restore();
-      return;
+    }
+    for (const pin of state.pins) {
+      if (pin.id === 'sky' && !inSky) continue;
+      const [x, z] = toPixel(pin.x, pin.z);
+      if (!within(x, z, 18) || Math.hypot(x - half, z - half) < 14) continue;
+      ctx.fillStyle = pin.color;
+      ctx.strokeStyle = '#fff0cc';
+      ctx.lineWidth = 1.75;
+      ctx.beginPath();
+      ctx.arc(x, z, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
 
-    ctx.fillStyle = '#4e3c2c';
-    ctx.fillRect(0, 0, size, size);
-    this.drawPlayerArrow(ctx, half, half, state.cameraYaw - state.playerYaw + Math.PI, 8.8);
+    if (state.objectiveX !== undefined && state.objectiveZ !== undefined) {
+      const [x, z] = toPixel(state.objectiveX, state.objectiveZ);
+      const dx = x - half;
+      const dz = z - half;
+      const distance = Math.hypot(dx, dz);
+      const limit = half - 18;
+      const factor = distance > limit ? limit / distance : 1;
+      const px = half + dx * factor;
+      const pz = half + dz * factor;
+      if (distance > 13) {
+        ctx.lineCap = 'round';
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = '#ffe19a';
+        ctx.beginPath();
+        ctx.moveTo(half + dx / distance * 15, half + dz / distance * 15);
+        ctx.lineTo(px, pz);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.save();
+        ctx.translate(px, pz);
+        ctx.rotate(distance > limit ? Math.atan2(dz, dx) + Math.PI / 2 : Math.PI / 4);
+        ctx.fillStyle = '#ffdd87';
+        ctx.strokeStyle = '#4b311d';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        if (distance > limit) {
+          ctx.moveTo(0, -8);
+          ctx.lineTo(6, 5);
+          ctx.lineTo(-6, 5);
+          ctx.closePath();
+        } else ctx.rect(-4.6, -4.6, 9.2, 9.2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    const northRadius = half - 13;
+    const nx = half + Math.sin(angle) * northRadius;
+    const nz = half - Math.cos(angle) * northRadius;
+    ctx.fillStyle = '#192536';
+    ctx.strokeStyle = '#d7b576';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(nx, nz, 10.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffe5ad';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N', nx, nz + 0.5);
+    this.drawPlayerArrow(ctx, half, half, angle - state.playerYaw + Math.PI, 11.7);
     ctx.restore();
   }
 
@@ -320,19 +293,16 @@ export class WorldMapRenderer {
   }
 
   renderFullMap(state: MinimapState, highlightPinId: string | null = null): void {
-    this.lastFullState = state;
-    this.lastFullHighlightId = highlightPinId;
     const w = this.fullCanvas.width;
     const h = this.fullCanvas.height;
     const ctx = this.fullCtx;
-    ctx.clearRect(0, 0, w, h);
-
-    if (this.mapReady && this.mapImg.naturalWidth > 0) {
-      ctx.drawImage(this.mapImg, 0, 0, w, h);
-    } else {
-      ctx.fillStyle = '#5e462d';
-      ctx.fillRect(0, 0, w, h);
-    }
+    const { left, top, size, toPixel: toPx } = this.fullProjection();
+    ctx.fillStyle = '#29252a';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(this.getAtlas(), left, top, size, size);
+    ctx.strokeStyle = '#cea570';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(left, top, size, size);
 
     const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, h * 0.34, w * 0.5, h * 0.5, w * 0.66);
     vig.addColorStop(0, 'rgba(0,0,0,0)');
@@ -365,11 +335,6 @@ export class WorldMapRenderer {
       ctx.fill();
     }
     ctx.restore();
-
-    const toPx = (wx: number, wz: number): [number, number] => {
-      const [u, v] = worldToMapUV(wx, wz);
-      return [u * w, v * h];
-    };
 
     const [ux, uy] = toPx(state.playerX, state.playerZ);
 
@@ -450,16 +415,24 @@ export class WorldMapRenderer {
       ctx.arc(lx - 2.6, ly - 2.6, 2.3, 0, Math.PI * 2);
       ctx.fill();
 
-      const labelText = `✦ ${pin.label}`;
-      ctx.font = 'bold 16px "PingFang SC", "Noto Sans SC", sans-serif';
+      const labelText = pin.label;
+      ctx.font = 'bold 15px "PingFang SC", "Noto Sans SC", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const tw = ctx.measureText(labelText).width;
       const pillW = tw + 22;
       const pillH = 26;
-      const placeBelow = ly - 28 - pillH * 0.5 < 18;
-      const pillX = Math.max(16 + pillW * 0.5, Math.min(w - 16 - pillW * 0.5, lx));
-      const pillY = Math.max(16 + pillH * 0.5, Math.min(h - 16 - pillH * 0.5, placeBelow ? ly + 28 : ly - 28));
+      const [offsetX, offsetY] = fullLabelOffsets[pin.id] ?? [0, -27];
+      const pillX = Math.max(16 + pillW * 0.5, Math.min(w - 16 - pillW * 0.5, lx + offsetX));
+      const pillY = Math.max(16 + pillH * 0.5, Math.min(h - 16 - pillH * 0.5, ly + offsetY));
+      if (offsetX) {
+        ctx.strokeStyle = 'rgba(255, 216, 153, 0.65)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(pillX, pillY);
+        ctx.stroke();
+      }
 
       ctx.fillStyle = highlighted ? 'rgba(15, 29, 64, 0.96)' : 'rgba(11, 17, 38, 0.9)';
       ctx.strokeStyle = highlighted ? '#4ef2ff' : 'rgba(255, 214, 130, 0.78)';
@@ -504,10 +477,14 @@ export class WorldMapRenderer {
 
   hitTestFullMapPin(u: number, v: number, pins: WorldPin[]): WorldPin | null {
     let best: WorldPin | null = null;
-    let bestD = 0.14;
+    let bestD = 26;
+    const { toPixel } = this.fullProjection();
+    const px = u * this.fullCanvas.width;
+    const py = v * this.fullCanvas.height;
     for (const pin of pins) {
-      const [pu, pv] = worldToMapUV(pin.x, pin.z);
-      const d = Math.hypot(u - pu, v - pv);
+      const [x, y] = toPixel(pin.x, pin.z);
+      const [offsetX, offsetY] = fullLabelOffsets[pin.id] ?? [0, -27];
+      const d = Math.min(Math.hypot(px - x, py - y), Math.hypot(px - x - offsetX, py - y - offsetY) + 7);
       if (d < bestD) {
         bestD = d;
         best = pin;
